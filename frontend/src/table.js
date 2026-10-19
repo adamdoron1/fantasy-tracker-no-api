@@ -1,4 +1,5 @@
-// A sortable table. columns: [{key, label, fmt?, cls?}]; fmt is a name or a function.
+// A sortable table. columns: [{key, label, fmt?, cls?, render?, style?}]; fmt is a name or a function,
+// style(row) returns inline CSS for the cell.
 const FORMATS = {
   int: (v) => Math.round(v).toLocaleString(),
   dec1: (v) => v.toFixed(1),
@@ -56,6 +57,7 @@ export function table(rows, columns, { highlight, onRow } = {}) {
         if (value instanceof Node) td.appendChild(value);
         else td.textContent = value;
         td.className = col.cls || "";
+        if (col.style) td.style.cssText = col.style(row);
       }
     }
     wrap.replaceChildren(t);

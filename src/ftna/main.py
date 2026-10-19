@@ -112,6 +112,15 @@ def post_pickup(league_id: str, body: PickupBody):
     return services.pickup(league_id, body.team, body.drops, body.adds)
 
 
+class TeamZBody(BaseModel):
+    ignore: list[str] = []
+
+
+@app.post("/api/league/{league_id}/team-z")
+def post_team_z(league_id: str, body: TeamZBody):
+    return services.team_z(league_id, body.ignore)
+
+
 @app.get("/api/league/{league_id}/free-agents")
 def get_free_agents(league_id: str):
     return services.free_agents(league_id)

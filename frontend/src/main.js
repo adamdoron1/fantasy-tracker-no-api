@@ -3,6 +3,7 @@ import { get } from "./api.js";
 import { showStatsSource } from "./source.js";
 import { detectExtension, onExtensionMessage, startRefresh } from "./extension.js";
 import * as standings from "./views/standings.js";
+import * as teamz from "./views/teamz.js";
 import * as projections from "./views/projections.js";
 import * as trade from "./views/trade.js";
 import * as pickups from "./views/pickups.js";
@@ -12,6 +13,7 @@ import * as data from "./views/data.js";
 
 const VIEWS = [
   { id: "standings", label: "Standings", view: standings },
+  { id: "teamz", label: "Team z", view: teamz },
   { id: "projections", label: "Projections", view: projections },
   { id: "trade", label: "Trade", view: trade },
   { id: "pickups", label: "Pickups", view: pickups },

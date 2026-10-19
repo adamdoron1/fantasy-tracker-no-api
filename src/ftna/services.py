@@ -350,3 +350,85 @@ class DataJob:
 
 
 data_job = DataJob()
+
+
+# --- team mean z ------------------------------------------------------------
+
+# (label, z column), in the DraftUtils board's order. z_df flips to/g, so
+# higher is better in every category.
+Z_CATS = [("PTS", "p/g"), ("AST", "a/g"), ("REB", "r/g"), ("STL", "s/g"), ("BLK", "b/g"),
+          ("3PM", "3/g"), ("TO", "to/g"), ("FG%", "fg%"), ("FT%", "ft%")]
+ROSTER_SIZE = 13  # players per team used to size the z-score comparison pool
+
+
+def _player_z(num_teams: int) -> pd.DataFrame:
+    """Per-category z per player against the pool of rosterable players.
+
+    The mean and spread come from the top num_teams * ROSTER_SIZE players by
+    total z, not from everyone in the box scores, whose hundreds of bench
+    players would make every regular look like a star.
+    """
+    stats = player_stats()
+    du = pd.DataFrame({
+        "Name": stats["player_name"], "g": stats["games_played"],
+        "p/g": stats["points"], "3/g": stats["three_ptm"], "r/g": stats["rebounds"],
+        "a/g": stats["assists"], "s/g": stats["steals"], "b/g": stats["blocks"],
+        "to/g": stats["turnovers"], "fga/g": stats["fga"], "fta/g": stats["fta"],
+        "fg%": stats["fg_pct"], "ft%": stats["ft_pct"],
+    }).reset_index(drop=True)
+    first = calculate_z_scores(du)
+    pool = du.loc[pd.Series(calculate_total_z(first)).nlargest(num_teams * ROSTER_SIZE).index]
+    z = calculate_z_scores(du, sample_subset=pool)
+    z["games"] = du["g"].to_numpy()
+    z["norm"] = z["Name"].map(_normalize_name)
+    return z.drop_duplicates("norm").set_index("norm")
+
+
+def team_z(league_id: str, ignore: list[str]) -> dict:
+    """Games-weighted mean z per category for every team, leaving out ignored players.
+
+    Players without stats are skipped rather than counted as zero, which would
+    drag every category toward the league mean.
+    """
+    data = store.load_league(league_id)
+    if data is None:
+        raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
+    teams = data.get("teams", {})
+    z = _player_z(len(teams) or 12)
+    ignored = {_normalize_name(n) for n in ignore}
+    out = []
+    for team_id, team in teams.items():
+        players = []
+        for p in team.get("roster", []):
+            norm = _normalize_name(p["name"])
+            row = z.loc[norm] if norm in z.index else None
+            players.append({
+                "name": p["name"],
+                "ignored": norm in ignored,
+                "games": None if row is None else float(row["games"]),
+                "z": None if row is None else {label: round(float(row[col]), 2) for label, col in Z_CATS},
+            })
+        counted = [p for p in players if p["z"] and not p["ignored"]]
+        weights = [max(p["games"] or 0.0, 0.0) for p in counted]
+        mean = {}
+        for label, _ in Z_CATS:
+            if counted and sum(weights) > 0:
+                mean[label] = round(sum(p["z"][label] * w for p, w in zip(counted, weights)) / sum(weights), 2)
+            else:
+                mean[label] = None
+        values = [v for v in mean.values() if v is not None]
+        out.append({
+            "name": team.get("name", team_id),
+            "mine": team_id == data.get("my_team_id"),
+            "mean_z": mean,
+            "total": round(sum(values), 2) if values else None,
+            "rated": len(counted),
+            "roster_size": len(players),
+            "players": players,
+        })
+    out.sort(key=lambda t: float("-inf") if t["total"] is None else t["total"], reverse=True)
+    return {
+        "categories": [label for label, _ in Z_CATS],
+        "teams": out,
+        "weights": "box score games played" if stats_source.has_boxscores() else "projected games",
+    }
