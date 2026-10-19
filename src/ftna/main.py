@@ -1,0 +1,167 @@
+"""FastAPI backend: the crawl endpoints the extension uses, and the feature endpoints the app uses."""
+import logging
+from dataclasses import asdict
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from ftna import services
+from ftna.config import PORT, ROOT
+from ftna.crawl import Job, crawl
+
+log = logging.getLogger("ftna")
+app = FastAPI(title="Fantasy tracker (no API)")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+@app.exception_handler(Exception)
+async def error_as_json(request: Request, exc: Exception):
+    status = 404 if isinstance(exc, KeyError) else 400 if isinstance(exc, ValueError) else 500
+    if status == 500:
+        log.exception("Error in %s", request.url.path)
+    message = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
+    return JSONResponse({"error": message}, status_code=status)
+
+
+# --- crawl (used by the extension) -------------------------------------------
+
+class CrawlStart(BaseModel):
+    leagues: list[str] | None = None
+    history: bool = True
+
+
+class PageResult(BaseModel):
+    id: int
+    status: int
+    final_url: str
+    html: str
+
+
+def _crawl_reply(job: Job | None) -> dict:
+    return {"job": asdict(job) if job else None, "status": asdict(crawl.status)}
+
+
+@app.post("/api/crawl/start")
+def crawl_start(body: CrawlStart):
+    return _crawl_reply(crawl.start(body.leagues, body.history))
+
+
+@app.post("/api/crawl/result")
+def crawl_result(body: PageResult):
+    return _crawl_reply(crawl.submit(body.id, body.status, body.final_url, body.html))
+
+
+@app.post("/api/crawl/cancel")
+def crawl_cancel():
+    crawl.cancel()
+    return _crawl_reply(None)
+
+
+@app.get("/api/crawl/status")
+def crawl_status():
+    return asdict(crawl.status)
+
+
+# --- leagues and features ----------------------------------------------------
+
+@app.get("/api/leagues")
+def get_leagues():
+    return services.leagues()
+
+
+@app.get("/api/league/{league_id}/standings")
+def get_standings(league_id: str):
+    return services.standings(league_id)
+
+
+@app.get("/api/league/{league_id}/rosters")
+def get_rosters(league_id: str):
+    return services.rosters(league_id)
+
+
+@app.get("/api/league/{league_id}/projections")
+def get_projections(league_id: str):
+    return services.projections(league_id)
+
+
+class TradeBody(BaseModel):
+    team_a: str
+    team_b: str
+    a_gives: list[str] = []
+    b_gives: list[str] = []
+
+
+@app.post("/api/league/{league_id}/trade")
+def post_trade(league_id: str, body: TradeBody):
+    return services.trade(league_id, body.team_a, body.team_b, body.a_gives, body.b_gives)
+
+
+class PickupBody(BaseModel):
+    team: str
+    drops: list[str] = []
+    adds: list[str] = []
+
+
+@app.post("/api/league/{league_id}/pickup")
+def post_pickup(league_id: str, body: PickupBody):
+    return services.pickup(league_id, body.team, body.drops, body.adds)
+
+
+@app.get("/api/league/{league_id}/free-agents")
+def get_free_agents(league_id: str):
+    return services.free_agents(league_id)
+
+
+@app.get("/api/league/{league_id}/schedule")
+def get_schedule(league_id: str):
+    return services.schedule(league_id)
+
+
+class PricingBody(BaseModel):
+    punt_categories: list[str] = []
+    min_games: int | None = None
+    nteams: int = 12
+    budget: int = 200
+    league_id: str | None = None
+    free_agents_only: bool = False
+
+
+@app.post("/api/pricing")
+def post_pricing(body: PricingBody):
+    return services.pricing(body.punt_categories, body.min_games, body.nteams, body.budget,
+                            body.league_id, body.free_agents_only)
+
+
+# --- NBA data ----------------------------------------------------------------
+
+class DataRefresh(BaseModel):
+    steps: list[str] = ["schedule", "boxscores", "injuries"]
+
+
+@app.post("/api/data/refresh")
+def data_refresh(body: DataRefresh):
+    services.data_job.start(body.steps)
+    return data_status()
+
+
+@app.get("/api/data/status")
+def data_status():
+    job = services.data_job
+    return {"state": job.state, "step": job.step, "log": job.log[-50:]}
+
+
+dist = ROOT / "frontend" / "dist"
+if dist.exists():
+    app.mount("/", StaticFiles(directory=dist, html=True), name="app")
+
+
+def run():
+    uvicorn.run("ftna.main:app", host="127.0.0.1", port=PORT)
+
+
+if __name__ == "__main__":
+    run()

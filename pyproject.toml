@@ -1,0 +1,26 @@
+[project]
+name = "fantasy-tracker-no-api"
+version = "0.1.0"
+description = "Fantasy basketball tracker that reads Yahoo league pages through a Chrome extension instead of the Yahoo API"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "fantasy-basketball-tracker",
+    "fastapi>=0.146.0",
+    "pandas>=2.3,<3",
+    "uvicorn>=0.54.0",
+]
+
+[project.scripts]
+ftna = "ftna.main:run"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ftna"]
+
+[tool.uv.sources]
+fantasy-basketball-tracker = { path = "../fantasy-basketball-tracker", editable = true }

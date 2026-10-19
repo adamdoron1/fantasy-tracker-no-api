@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Fantasy tracker – Yahoo reader",
+  "version": "0.1.0",
+  "description": "Downloads your Yahoo Fantasy league pages with your login and hands them to the fantasy tracker app on this computer.",
+  "host_permissions": [
+    "https://basketball.fantasysports.yahoo.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["app_bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

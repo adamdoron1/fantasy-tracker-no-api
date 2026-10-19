@@ -1,0 +1,341 @@
+"""Feature logic: thin wrappers over the tracker's code, returning JSON-ready dicts.
+
+Mirrors the tracker's server/app.py and its notebook panels, with
+ScrapedLeague standing in for the Yahoo API.
+"""
+import copy
+import threading
+import time
+import traceback
+from datetime import datetime, timedelta
+
+import pandas as pd
+from fantasy_basketball_tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
+from fantasy_basketball_tracker.pricing import calculate_total_z, calculate_z_scores, merge_prices_with_stats
+from fantasy_basketball_tracker.rest_of_season_projector import (
+    calculate_projected_standings,
+    compute_player_data,
+    compute_replacement_stats,
+    project_rest_of_season,
+)
+from fantasy_basketball_tracker.games_remaining import get_player_team_mapping
+from fantasy_basketball_tracker.schedule_planner import (
+    SLOT_ORDER,
+    _normalize_name,
+    compute_season_schedule,
+    get_initial_slot_usage_from_yahoo,
+    get_league_position_slots,
+    get_schedule_by_date,
+    get_user_roster_with_positions,
+    infer_slot_counts_from_roster,
+)
+from fantasy_basketball_tracker.shared_data import SharedDataStore
+from fantasy_basketball_tracker.trade_ui import YAHOO_TO_STANDARD
+from fantasy_basketball_tracker.yahoo_connection import LeagueData
+
+from ftna import store
+from ftna.config import AGGREGATION_CONFIG_PATH, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
+from ftna.crawl import ET
+from ftna.scraped_league import AllLeaguesPlayers, league_data
+
+shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
+
+STANDINGS_CATS = ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
+
+
+def records(df: pd.DataFrame) -> list[dict]:
+    """DataFrame rows as dicts, NaN -> None."""
+    return df.astype(object).where(df.notna(), None).to_dict(orient="records")
+
+
+# --- leagues and standings ---------------------------------------------------
+
+def leagues() -> list[dict]:
+    out = []
+    for lg in store.list_leagues():
+        teams = lg.get("teams", {})
+        out.append({
+            "id": lg["league_id"],
+            "name": lg.get("name", lg["league_id"]),
+            "scoring_type": lg.get("scoring_type", ""),
+            "my_team": teams.get(lg.get("my_team_id"), {}).get("name"),
+            "num_teams": len(teams),
+            "fetched_at": lg.get("fetched_at"),
+            "warnings": lg.get("warnings", []),
+        })
+    return out
+
+
+def standings(league_id: str) -> dict:
+    ld = league_data(league_id)
+    df = ld.team_stats_df.copy()
+    cats = [c for c in STANDINGS_CATS if c in df.columns]
+    for cat in cats:
+        df[f"{cat} pts"] = df[cat].rank(ascending=(cat == "TO"), method="average")
+    if cats:
+        df["Total"] = df[[f"{c} pts" for c in cats]].sum(axis=1)
+        df = df.sort_values("Total", ascending=False)
+    return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap}
+
+
+def rosters(league_id: str) -> dict:
+    data = store.load_league(league_id) or {}
+    teams = {t.get("name", tid): t.get("roster", []) for tid, t in data.get("teams", {}).items()}
+    return {"teams": teams, "my_team": league_data(league_id).my_team_name}
+
+
+# --- projections, trades, pickups ------------------------------------------
+
+_player_data_cache: dict[str, tuple] = {}
+
+
+def _player_data(end_date: str, num_teams: int) -> tuple:
+    """(z, stats, games, replacement) lookups; cached until NBA data is refreshed."""
+    key = f"{end_date}|{num_teams}"
+    if key not in _player_data_cache:
+        stats_df = shared.get_aggregated_stats()
+        games_df = shared.refresh_games_remaining(end_date)
+        z, stats, games = compute_player_data(stats_df, games_df)
+        _player_data_cache[key] = (z, stats, games, compute_replacement_stats(z, stats, num_teams))
+    return _player_data_cache[key]
+
+
+def _current_totals(team_stats: pd.DataFrame, team_name: str) -> dict:
+    row = team_stats[team_stats["Team"] == team_name]
+    if row.empty:
+        return {}
+    row = row.iloc[0]
+    totals = {std: float(row[col]) for col, std in YAHOO_TO_STANDARD.items() if col in row.index}
+    if "GP" in row.index:
+        totals["games_played"] = int(row["GP"])
+    for col in ("FGM", "FGA", "FTM", "FTA"):
+        if col in row.index:
+            totals[col.lower()] = float(row[col])
+    return totals
+
+
+def _project(ld: LeagueData, team_rosters: dict[str, list[str]]) -> list:
+    if ld.game_cap is None:
+        raise ValueError("The league's max games played wasn't found on its settings page")
+    z, stats, games, replacement = _player_data(ld.end_date, ld.league_info.get("num_teams") or 12)
+    out = []
+    for team_name, roster in team_rosters.items():
+        totals = _current_totals(ld.team_stats_df, team_name)
+        if not totals:
+            continue
+        out.append(project_rest_of_season(
+            team_name=team_name, roster=roster, current_totals=totals, game_cap=ld.game_cap,
+            z_lookup=z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
+        ))
+    if not out:
+        raise ValueError("No team stat totals were found on the standings page")
+    return out
+
+
+def _standings_payload(projections: list) -> dict:
+    return {
+        "standings": records(calculate_projected_standings(projections)),
+        "team_details": {
+            p.team_name: {
+                "games_filled": p.games_filled,
+                "game_cap": p.game_cap,
+                "players_used": [{"name": n, "games_added": g} for n, g in p.players_used],
+            }
+            for p in projections
+        },
+    }
+
+
+def projections(league_id: str) -> dict:
+    ld = league_data(league_id)
+    return {**_standings_payload(_project(ld, ld.rosters)), "my_team": ld.my_team_name}
+
+
+def _before_after(ld: LeagueData, changed: dict[str, list[str]]) -> dict:
+    return {
+        "before": _standings_payload(_project(ld, ld.rosters)),
+        "after": _standings_payload(_project(ld, changed)),
+        "my_team": ld.my_team_name,
+    }
+
+
+def trade(league_id: str, team_a: str, team_b: str, a_gives: list[str], b_gives: list[str]) -> dict:
+    ld = league_data(league_id)
+    changed = copy.deepcopy(ld.rosters)
+    changed[team_a] = [p for p in changed[team_a] if p not in a_gives] + b_gives
+    changed[team_b] = [p for p in changed[team_b] if p not in b_gives] + a_gives
+    return _before_after(ld, changed)
+
+
+def pickup(league_id: str, team: str, drops: list[str], adds: list[str]) -> dict:
+    ld = league_data(league_id)
+    changed = copy.deepcopy(ld.rosters)
+    changed[team] = [p for p in changed[team] if p not in drops] + adds
+    return _before_after(ld, changed)
+
+
+def _z_lookup(stats_df: pd.DataFrame) -> dict[str, float]:
+    """Total z-score per normalized name, same inputs as compute_player_data."""
+    du = pd.DataFrame({
+        "Name": stats_df["player_name"], "g": stats_df["games_played"],
+        "p/g": stats_df["points"], "3/g": stats_df["three_ptm"], "r/g": stats_df["rebounds"],
+        "a/g": stats_df["assists"], "s/g": stats_df["steals"], "b/g": stats_df["blocks"],
+        "to/g": stats_df["turnovers"], "fga/g": stats_df["fga"], "fta/g": stats_df["fta"],
+        "fg%": stats_df["fg_pct"], "ft%": stats_df["ft_pct"],
+    })
+    z_df = calculate_z_scores(du)
+    return {_normalize_name(n): float(z) for n, z in zip(z_df["Name"], calculate_total_z(z_df))}
+
+
+def _owners(league_id: str) -> dict[str, str]:
+    """Normalized player name -> fantasy team name."""
+    data = store.load_league(league_id) or {}
+    return {
+        _normalize_name(p["name"]): t.get("name", tid)
+        for tid, t in data.get("teams", {}).items() for p in t.get("roster", [])
+    }
+
+
+def free_agents(league_id: str) -> list[dict]:
+    stats_df = shared.get_aggregated_stats()
+    owners = _owners(league_id)
+    z = _z_lookup(stats_df)
+    injuries = {_normalize_name(r.player_name): r.injury_status for r in load_injuries_from_db(DB_PATH).itertuples()}
+    out = []
+    for r in stats_df.itertuples():
+        norm = _normalize_name(r.player_name)
+        if norm in owners:
+            continue
+        out.append({
+            "name": r.player_name, "games": int(r.games_played), "z": round(z.get(norm, 0.0), 2),
+            "status": injuries.get(norm) or "",
+        })
+    return sorted(out, key=lambda p: -p["z"])
+
+
+def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
+            league_id: str | None, free_agents_only: bool) -> dict:
+    stats_df = shared.pricing_manager.get_pricing_dataframe(shared.aggregation_config, min_games=min_games)
+    prices = shared.pricing_manager.calculate_prices(
+        stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punt_categories or None,
+    )
+    merged = merge_prices_with_stats(stats_df, prices)
+    if league_id:
+        owners = _owners(league_id)
+        merged.insert(1, "Owner", [owners.get(_normalize_name(n), "") for n in merged["Name"]])
+        if free_agents_only:
+            merged = merged[merged["Owner"] == ""]
+    merged = merged.sort_values("Price", ascending=False)
+    return {"players": records(merged), "converged": prices.attrs.get("converged")}
+
+
+# --- schedule planner --------------------------------------------------------
+
+def schedule(league_id: str) -> dict:
+    """Day-by-day lineup plan for my team, following the tracker's planner panel.
+
+    Season-to-date slot usage comes from the saved daily lineups, so it is
+    recomputed each time instead of kept in a snapshot.
+    """
+    ld = league_data(league_id)
+    league = ld.league_instance
+    roster = get_user_roster_with_positions(league)
+    if not roster:
+        raise ValueError("My team's roster is empty; refresh from Yahoo first")
+
+    yahoo_slots, max_games = get_league_position_slots(league)
+    roster_slots = infer_slot_counts_from_roster(roster)
+    slots = sorted(set(yahoo_slots) | set(roster_slots),
+                   key=lambda s: SLOT_ORDER.index(s) if s in SLOT_ORDER else len(SLOT_ORDER))
+    slot_counts = {
+        s: max(yahoo_slots.get(s, 0), roster_slots.get(s, 0))
+        for s in slots
+        if max(yahoo_slots.get(s, 0), roster_slots.get(s, 0)) > 0
+    }
+    usage, last_counted = get_initial_slot_usage_from_yahoo(
+        league_instance=league, db_path=DB_PATH, slot_counts=slot_counts, max_games_per_slot=max_games,
+    )
+    today = datetime.now(ET).date()
+    start = (datetime.fromisoformat(last_counted).date() + timedelta(days=1)) if last_counted else today
+    start_s = max(start, datetime.fromisoformat(SEASON_START).date()).isoformat()
+    stats_df = shared.get_aggregated_stats()
+    plans = compute_season_schedule(
+        roster=roster,
+        player_team_map=get_player_team_mapping(None, DB_PATH),
+        schedule_by_date=get_schedule_by_date(DB_PATH, start_s, ld.end_date),
+        injuries_df=load_injuries_from_db(DB_PATH),
+        slot_counts=slot_counts,
+        max_games_per_slot=max_games,
+        end_date=ld.end_date,
+        player_z_scores=_z_lookup(stats_df) if not stats_df.empty else None,
+        initial_slot_usage=usage,
+        start_date=start_s,
+    )
+    return {
+        "slot_counts": slot_counts,
+        "max_games_per_slot": max_games,
+        "initial_usage": usage,
+        "start_date": start_s,
+        "days": [
+            {
+                "date": d.date,
+                "usage": d.cumulative_slot_usage,
+                "players": [
+                    {"name": p.name, "opponent": p.opponent, "injury": p.injury_status,
+                     "slot": p.assigned_slot, "reason": p.slot_reason}
+                    for p in d.players
+                ],
+            }
+            for d in plans
+        ],
+    }
+
+
+# --- NBA data refresh (box scores, schedule, injuries) ----------------------
+
+class DataJob:
+    """Runs the slow NBA data refreshes in a background thread."""
+
+    def __init__(self):
+        self.state = "idle"
+        self.step = ""
+        self.log: list[str] = []
+        self._thread: threading.Thread | None = None
+
+    def start(self, steps: list[str]) -> None:
+        if self._thread and self._thread.is_alive():
+            raise RuntimeError("A data refresh is already running")
+        self.state, self.log = "running", []
+        self._thread = threading.Thread(target=self._run, args=(steps,), daemon=True)
+        self._thread.start()
+
+    def _say(self, msg: str) -> None:
+        self.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
+
+    def _run(self, steps: list[str]) -> None:
+        from fantasy_basketball_tracker.get_boxscore_data import load_boxscores_to_duckdb
+        from fantasy_basketball_tracker.nba_schedule import fetch_nba_schedule
+
+        actions = {
+            "schedule": lambda: f"{fetch_nba_schedule(season_year=SCHEDULE_SEASON_YEAR, db_path=DB_PATH)} team-games",
+            "boxscores": lambda: load_boxscores_to_duckdb(db_path=DB_PATH, season_start=SEASON_START) or "done",
+            "injuries": lambda: "{} BBM + {} Yahoo".format(
+                *refresh_injury_data_from_bbm(DB_PATH, timeout=30, league_instance=AllLeaguesPlayers())),
+        }
+        failed = False
+        for step in steps:
+            self.step = step
+            self._say(f"{step}: started")
+            try:
+                self._say(f"{step}: {actions[step]()}")
+            except Exception as e:
+                failed = True
+                self._say(f"{step}: failed: {e}")
+                traceback.print_exc()
+        shared.update_config(shared.aggregation_config)  # drop cached aggregates
+        _player_data_cache.clear()
+        self.step = ""
+        self.state = "failed" if failed else "done"
+
+
+data_job = DataJob()

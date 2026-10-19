@@ -1,0 +1,91 @@
+# Fantasy Tracker (no API)
+
+The fantasy-basketball-tracker dashboard as a web app that doesn't need the
+Yahoo Fantasy API. A Chrome extension downloads your Yahoo league pages using
+your normal Yahoo login, and a Python backend reads them and runs the
+tracker's pricing, projection, trade and schedule code.
+
+```
+Vite app ──"refresh"──▶ extension ──page request──▶ Yahoo (your login)
+                           │  ▲
+                 posts HTML│  │next page to fetch
+                           ▼  │
+                     Python backend ──▶ data/  ──▶ tracker code ──▶ Vite app
+```
+
+One click refreshes every league: the home page, then for each league its
+settings, standings and every team page, then your own lineup for each past day
+not yet saved (used by the schedule planner). Pages are fetched 1.5–2.5 s apart,
+so 7 leagues of 12 teams take about 3–4 minutes. **This league** refreshes only
+the selected one.
+
+## Setup
+
+Needs `uv`, Node, Chrome, and these sibling folders:
+
+```
+parent/
+├── fantasy-tracker-no-api/       ← this repo
+├── fantasy-basketball-tracker/   ← reused for all the stats logic
+└── DraftUtils/                   ← needed by the tracker
+```
+
+```bash
+uv sync
+cd frontend && npm install
+```
+
+Load the extension once: `chrome://extensions` → **Developer mode** →
+**Load unpacked** → choose the `extension/` folder.
+
+## Run
+
+```bash
+uv run ftna                     # backend on http://localhost:8300
+cd frontend && npm run dev      # app on http://localhost:5173
+```
+
+Or `npm run build` in `frontend/` once, then use the backend alone at
+http://localhost:8300.
+
+The first time:
+
+1. **NBA data** tab → **Refresh NBA data** (schedule, box scores, injuries).
+   Do this daily; the Yahoo pages don't carry per-game stats.
+2. Make sure you're logged in to Yahoo in Chrome, then click **Refresh from Yahoo**.
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `src/ftna/yahoo_pages.py` | Yahoo page URLs and the parsers |
+| `src/ftna/crawl.py` | the download queue the extension works through |
+| `src/ftna/scraped_league.py` | saved pages presented as a `yahoo_fantasy_api` League, so the tracker's code runs unchanged |
+| `src/ftna/services.py` | standings, projections, trade, pickups, pricing, schedule |
+| `src/ftna/main.py` | FastAPI endpoints |
+| `extension/` | Chrome extension (MV3) |
+| `frontend/` | Vite app |
+| `data/` | saved leagues, daily lineups, box score DB, and `raw/` — the last copy of each page, for fixing parsers (git-ignored) |
+
+## Settings
+
+Environment variables, defaults in `src/ftna/config.py`:
+
+| Variable | Default |
+|---|---|
+| `FTNA_SEASON_START` / `FTNA_SEASON_END` | `2026-10-20` / `2027-04-11`. Check against the NBA calendar. |
+| `FTNA_SCHEDULE_YEAR` | `2027` (ESPN's name for 2026-27) |
+| `FTNA_DB_PATH` | `data/nba_boxscores_2026_27.duckdb` |
+| `FTNA_PORT` | `8300`. If you change it, also change `API` in `extension/background.js`. |
+
+## Known gaps
+
+- The parsers were written without seeing your logged-in Yahoo pages, so the
+  first real refresh may need fixes. Problems show as a yellow banner, and
+  the pages are saved in `data/raw/`.
+- Games used toward the cap come from a GP column on the standings page. If
+  Yahoo doesn't show one, projections assume no games have been used yet.
+- The schedule planner shows the plan but doesn't yet support the notebook's
+  manual overrides (streamers, benching, editing slot usage).
+- Free agents are players in the box score data who aren't on any roster in
+  the league; Yahoo's free agent list isn't downloaded.

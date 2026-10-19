@@ -1,0 +1,66 @@
+// A sortable table. columns: [{key, label, fmt?, cls?}]; fmt is a name or a function.
+const FORMATS = {
+  int: (v) => Math.round(v).toLocaleString(),
+  dec1: (v) => v.toFixed(1),
+  dec2: (v) => v.toFixed(2),
+  pct: (v) => v.toFixed(3).replace(/^0/, ""),
+};
+
+function show(value, fmt) {
+  if (value === null || value === undefined || value === "") return "";
+  if (typeof fmt === "function") return fmt(value);
+  if (fmt && typeof value === "number") return FORMATS[fmt](value);
+  return String(value);
+}
+
+export function table(rows, columns, { highlight, onRow } = {}) {
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  let sortKey = null;
+  let desc = true;
+
+  function draw() {
+    const sorted = [...rows];
+    if (sortKey) {
+      sorted.sort((a, b) => {
+        const x = a[sortKey];
+        const y = b[sortKey];
+        const cmp = typeof x === "number" && typeof y === "number" ? x - y : String(x ?? "").localeCompare(String(y ?? ""));
+        return desc ? -cmp : cmp;
+      });
+    }
+    const t = document.createElement("table");
+    const head = t.createTHead().insertRow();
+    for (const col of columns) {
+      const th = document.createElement("th");
+      th.textContent = `${col.label ?? col.key}${col.key === sortKey ? (desc ? " ▾" : " ▴") : ""}`;
+      th.className = col.cls || "";
+      th.onclick = () => {
+        desc = sortKey === col.key ? !desc : true;
+        sortKey = col.key;
+        draw();
+      };
+      head.appendChild(th);
+    }
+    const body = t.createTBody();
+    for (const row of sorted) {
+      const tr = body.insertRow();
+      if (highlight?.(row)) tr.className = "mine";
+      if (onRow) {
+        tr.classList.add("clickable");
+        tr.onclick = () => onRow(row);
+      }
+      for (const col of columns) {
+        const td = tr.insertCell();
+        const value = col.render ? col.render(row) : show(row[col.key], col.fmt);
+        if (value instanceof Node) td.appendChild(value);
+        else td.textContent = value;
+        td.className = col.cls || "";
+      }
+    }
+    wrap.replaceChildren(t);
+  }
+
+  draw();
+  return wrap;
+}

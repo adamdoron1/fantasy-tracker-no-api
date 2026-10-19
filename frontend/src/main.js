@@ -1,0 +1,141 @@
+import "./style.css";
+import { get } from "./api.js";
+import { detectExtension, onExtensionMessage, startRefresh } from "./extension.js";
+import * as standings from "./views/standings.js";
+import * as projections from "./views/projections.js";
+import * as trade from "./views/trade.js";
+import * as pickups from "./views/pickups.js";
+import * as pricing from "./views/pricing.js";
+import * as schedule from "./views/schedule.js";
+import * as data from "./views/data.js";
+
+const VIEWS = [
+  { id: "standings", label: "Standings", view: standings },
+  { id: "projections", label: "Projections", view: projections },
+  { id: "trade", label: "Trade", view: trade },
+  { id: "pickups", label: "Pickups", view: pickups },
+  { id: "pricing", label: "Pricing", view: pricing },
+  { id: "schedule", label: "Schedule", view: schedule },
+  { id: "data", label: "NBA data", view: data, global: true },
+];
+
+const $ = (id) => document.getElementById(id);
+const state = {
+  leagues: [],
+  leagueId: localStorage.getItem("ftna.league"),
+  tab: localStorage.getItem("ftna.tab") || "standings",
+  hasExtension: false,
+};
+
+function league() {
+  return state.leagues.find((l) => l.id === state.leagueId);
+}
+
+function notice(text, kind = "warn") {
+  const el = $("notice");
+  el.hidden = !text;
+  el.className = `notice ${kind}`;
+  el.textContent = text || "";
+}
+
+function drawTabs() {
+  $("tabs").replaceChildren(
+    ...VIEWS.map((v) => {
+      const b = document.createElement("button");
+      b.textContent = v.label;
+      b.className = v.id === state.tab ? "active" : "";
+      b.onclick = () => {
+        state.tab = v.id;
+        localStorage.setItem("ftna.tab", v.id);
+        drawTabs();
+        render();
+      };
+      return b;
+    }),
+  );
+}
+
+function render() {
+  const entry = VIEWS.find((v) => v.id === state.tab) || VIEWS[0];
+  const el = $("view");
+  el.replaceChildren();
+  const lg = league();
+  if (!entry.global && !lg) {
+    el.innerHTML = `<div class="empty"><h2>No leagues yet</h2>
+      <p>Click <b>Refresh from Yahoo</b> to read your leagues. You need the Chrome extension
+      loaded and to be logged in to Yahoo in Chrome. The README has the setup steps.</p></div>`;
+    return;
+  }
+  if (lg?.warnings?.length && !entry.global) {
+    notice(`Some data couldn't be read from Yahoo: ${lg.warnings.join(" · ")}`);
+  } else {
+    notice("");
+  }
+  entry.view.render(el, { league: lg, leagueId: state.leagueId });
+}
+
+async function loadLeagues() {
+  state.leagues = await get("/api/leagues").catch(() => []);
+  if (!state.leagues.some((l) => l.id === state.leagueId)) state.leagueId = state.leagues[0]?.id ?? null;
+  const select = $("league");
+  select.replaceChildren(
+    ...state.leagues.map((l) => {
+      const o = document.createElement("option");
+      o.value = l.id;
+      o.textContent = l.scoring_type.toLowerCase().includes("head") ? `${l.name} (H2H)` : l.name;
+      o.selected = l.id === state.leagueId;
+      return o;
+    }),
+  );
+  select.disabled = !state.leagues.length;
+  $("refresh-league").disabled = !state.leagueId;
+}
+
+$("league").onchange = (e) => {
+  state.leagueId = e.target.value;
+  localStorage.setItem("ftna.league", state.leagueId);
+  render();
+};
+
+function refresh(leagues) {
+  if (!state.hasExtension) {
+    notice("The Chrome extension isn't answering. Load the extension/ folder at chrome://extensions, then reload this page.", "error");
+    return;
+  }
+  $("refresh-all").disabled = $("refresh-league").disabled = true;
+  showCrawl({ pages_done: 0, pages_total: 1, message: "Starting…" });
+  startRefresh({ leagues, history: true });
+}
+
+$("refresh-all").onclick = () => refresh(null);
+$("refresh-league").onclick = () => refresh([state.leagueId]);
+
+function showCrawl(status) {
+  $("crawl").hidden = false;
+  const pct = status.pages_total ? (100 * status.pages_done) / status.pages_total : 0;
+  $("crawl-fill").style.width = `${pct}%`;
+  $("crawl-text").textContent = `${status.message} — ${status.pages_done}/${status.pages_total} pages`;
+}
+
+onExtensionMessage(async (msg) => {
+  if (msg.type === "progress") showCrawl(msg.status);
+  if (msg.type === "done" || msg.type === "error") {
+    $("refresh-all").disabled = $("refresh-league").disabled = false;
+    $("crawl").hidden = true;
+    await loadLeagues();
+    render();
+    const status = msg.status || {};
+    if (msg.type === "error") notice(`Refresh failed: ${msg.message}`, "error");
+    else if (status.state === "failed") notice(status.message, "error");
+    else if (status.warnings?.length) notice(`${status.message}. ${status.warnings.join(" · ")}`);
+    else notice(status.message, "ok");
+  }
+});
+
+drawTabs();
+await loadLeagues();
+render();
+state.hasExtension = await detectExtension();
+if (!state.hasExtension) {
+  notice("Chrome extension not detected. Load the extension/ folder at chrome://extensions to refresh from Yahoo.");
+}

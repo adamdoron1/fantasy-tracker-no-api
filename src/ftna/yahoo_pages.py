@@ -1,0 +1,212 @@
+"""Which Yahoo Fantasy pages to download, and how to read them.
+
+The parsers go by links and table headers rather than Yahoo's CSS class
+names: a team is any link to /nba/<league>/<team>, a player is any link to a
+Yahoo player profile, and a stat column is found by its header text.
+"""
+import re
+from urllib.parse import urlparse
+
+from bs4 import BeautifulSoup, Tag
+
+from ftna.config import YAHOO_BASE
+
+SLOTS = {"PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN", "IL", "IL+", "NA"}
+_POSITIONS = r"(?:PG|SG|G|SF|PF|F|C)"
+_TEAM_POS_RE = re.compile(rf"\b([A-Z]{{2,4}})\s+-\s+({_POSITIONS}(?:,\s*{_POSITIONS})*)\b")
+_STATUS_RE = re.compile(r"\b(INJ|O|DTD|GTD|Q|D|P|SUSP|NA|IR\+?)\b")
+_PLAYER_LINK_RE = re.compile(r"/nba/players/(\d+)")
+
+# Header text on the standings page -> column name the tracker expects.
+STAT_HEADERS = {
+    "GP": "GP", "FGM/A": "FG_RAW", "FG%": "FG%", "FTM/A": "FT_RAW", "FT%": "FT%",
+    "3PTM": "3PTM", "PTS": "PTS", "REB": "REB", "AST": "AST", "ST": "ST",
+    "STL": "ST", "BLK": "BLK", "TO": "TO",
+}
+
+
+def home_url() -> str:
+    return f"{YAHOO_BASE}/nba"
+
+
+def settings_url(league_id: str) -> str:
+    return f"{YAHOO_BASE}/nba/{league_id}/settings"
+
+
+def standings_url(league_id: str) -> str:
+    return f"{YAHOO_BASE}/nba/{league_id}/standings"
+
+
+def team_url(league_id: str, team_id: str, date: str | None = None) -> str:
+    if date:
+        return f"{YAHOO_BASE}/nba/{league_id}/{team_id}/team?date={date}"
+    return f"{YAHOO_BASE}/nba/{league_id}/{team_id}"
+
+
+def is_login_page(final_url: str) -> bool:
+    return "login.yahoo.com" in (final_url or "")
+
+
+def _soup(html: str) -> BeautifulSoup:
+    return BeautifulSoup(html, "html.parser")
+
+
+def _text(el: Tag) -> str:
+    return " ".join(el.get_text(" ", strip=True).split())
+
+
+def _path(href: str) -> str:
+    return urlparse(href).path.rstrip("/")
+
+
+def parse_home(html: str) -> list[dict]:
+    """Leagues on the NBA home page: [{league_id, team_id, league_name, team_name}]."""
+    leagues: dict[str, dict] = {}
+    for a in _soup(html).find_all("a", href=True):
+        path = _path(a["href"])
+        text = _text(a)
+        if m := re.fullmatch(r"/nba/(\d+)/(\d+)", path):
+            entry = leagues.setdefault(m[1], {"league_id": m[1], "league_name": "", "team_name": ""})
+            entry["team_id"] = m[2]
+            if text and not entry["team_name"]:
+                entry["team_name"] = text
+        elif m := re.fullmatch(r"/nba/(\d+)", path):
+            entry = leagues.setdefault(m[1], {"league_id": m[1], "league_name": "", "team_name": ""})
+            if text and not entry["league_name"]:
+                entry["league_name"] = text
+    return [lg for lg in leagues.values() if lg.get("team_id")]
+
+
+def parse_settings(html: str) -> dict:
+    """League settings as {label: value}, from label/value table rows and dt/dd pairs."""
+    soup = _soup(html)
+    out: dict[str, str] = {}
+    for tr in soup.find_all("tr"):
+        cells = tr.find_all(["th", "td"], recursive=False)
+        if len(cells) == 2:
+            out.setdefault(_text(cells[0]).rstrip(":"), _text(cells[1]))
+    for dt in soup.find_all("dt"):
+        dd = dt.find_next_sibling("dd")
+        if dd:
+            out.setdefault(_text(dt).rstrip(":"), _text(dd))
+    return out
+
+
+def interpret_settings(raw: dict[str, str]) -> dict:
+    """Pick the settings the tracker needs out of the raw label/value pairs."""
+    def find(*needles: str) -> str | None:
+        for label, value in raw.items():
+            if any(n in label.lower() for n in needles):
+                return value
+        return None
+
+    out: dict = {"raw": raw}
+    if name := find("league name"):
+        out["name"] = name
+    if scoring := find("scoring type"):
+        out["scoring_type"] = scoring
+    if teams := find("max teams", "number of teams"):
+        if m := re.search(r"\d+", teams):
+            out["num_teams"] = int(m[0])
+    if max_games := find("max games played"):
+        if m := re.search(r"\d+", max_games):
+            out["max_games_played"] = int(m[0])
+    if positions := find("roster positions"):
+        counts: dict[str, int] = {}
+        for pos in re.split(r"[,\s]+", positions):
+            if pos in SLOTS:
+                counts[pos] = counts.get(pos, 0) + 1
+        out["roster_positions"] = counts
+    return out
+
+
+def _tables(soup: BeautifulSoup) -> list[tuple[list[str], list[Tag]]]:
+    """Each table as (header texts of its last header row, body rows)."""
+    out = []
+    for table in soup.find_all("table"):
+        header_rows = table.select("thead tr") or [tr for tr in table.find_all("tr") if tr.find("th") and not tr.find("td")]
+        if not header_rows:
+            continue
+        headers = [_text(th).rstrip("*").strip() for th in header_rows[-1].find_all(["th", "td"])]
+        body = [tr for tr in table.find_all("tr") if tr.find("td")]
+        out.append((headers, body))
+    return out
+
+
+def _row_values(headers: list[str], cells: list[Tag]) -> dict[str, str]:
+    """Match cells to headers from the right, since leading rank columns vary."""
+    return {h: _text(c) for h, c in zip(reversed(headers), reversed(cells))}
+
+
+def _is_rate(value: str) -> bool:
+    try:
+        return 0 <= float(value) < 1
+    except ValueError:
+        return False
+
+
+def parse_standings(html: str, league_id: str) -> dict:
+    """Team names and season stat totals from the standings page.
+
+    Returns {"teams": {team_id: name}, "stats": [{"team_id", "Team", <stat>: value}]}.
+    The stats table is the one whose FG% column holds rates (.471), which
+    tells it apart from the table of roto points per category.
+    """
+    soup = _soup(html)
+    team_link = re.compile(rf"/nba/{league_id}/(\d+)$")
+    teams: dict[str, str] = {}
+    stats: list[dict] = []
+    for headers, rows in _tables(soup):
+        table_rows = []
+        for tr in rows:
+            link = next((a for a in tr.find_all("a", href=True) if team_link.search(_path(a["href"])) and _text(a)), None)
+            if not link:
+                continue
+            team_id = team_link.search(_path(link["href"]))[1]
+            teams.setdefault(team_id, _text(link))
+            table_rows.append((team_id, _text(link), _row_values(headers, tr.find_all("td"))))
+        if stats or "PTS" not in headers or "FG%" not in headers:
+            continue
+        if not any(_is_rate(values.get("FG%", "")) for _, _, values in table_rows):
+            continue
+        for team_id, name, values in table_rows:
+            row: dict = {"team_id": team_id, "Team": name}
+            for header, column in STAT_HEADERS.items():
+                if header in values:
+                    row[column] = values[header]
+            stats.append(row)
+    return {"teams": teams, "stats": stats}
+
+
+def parse_roster(html: str) -> list[dict]:
+    """Players on a team page, shaped like yahoo_fantasy_api's roster() entries."""
+    players = []
+    seen = set()
+    for tr in _soup(html).find_all("tr"):
+        link = next((a for a in tr.find_all("a", href=True) if _PLAYER_LINK_RE.search(a["href"]) and _text(a)), None)
+        if not link:
+            continue
+        player_id = _PLAYER_LINK_RE.search(link["href"])[1]
+        if player_id in seen:
+            continue
+        seen.add(player_id)
+        name = _text(link)
+        cells = tr.find_all("td")
+        slot = next((t for t in (_text(c) for c in cells[:3]) if t in SLOTS), "")
+        name_cell = link.find_parent("td") or tr
+        cell_text = _text(name_cell).replace(name, " ", 1)
+        nba_team, eligible = "", []
+        if m := _TEAM_POS_RE.search(cell_text):
+            nba_team = m[1]
+            eligible = [p.strip() for p in m[2].split(",")]
+            cell_text = cell_text[m.end():]
+        status = m[1] if (m := _STATUS_RE.search(cell_text)) else ""
+        players.append({
+            "name": name,
+            "player_id": player_id,
+            "selected_position": slot,
+            "eligible_positions": eligible,
+            "editorial_team_abbr": nba_team,
+            "status": status,
+        })
+    return players
