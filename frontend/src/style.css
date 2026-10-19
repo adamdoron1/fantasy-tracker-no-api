@@ -85,6 +85,7 @@ input.narrow { width: 70px; }
   flex-wrap: wrap;
 }
 .brand { font-weight: 700; }
+.source { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .top select { min-width: 0; max-width: 100%; flex: 1 1 200px; }
 .refresh { display: flex; gap: 8px; margin-left: auto; }
 

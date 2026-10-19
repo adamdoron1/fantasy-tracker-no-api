@@ -52,6 +52,10 @@ The first time:
 
 1. **NBA data** tab → **Refresh NBA data** (schedule, box scores, injuries).
    Do this daily; the Yahoo pages don't carry per-game stats.
+
+Until the database has any box scores, player stats come from the preseason
+projection file (`FTNA_PROJECTIONS_CSV`, DraftUtils format). The header shows
+which source is in use. Once the first box scores are loaded, it switches to them.
 2. Make sure you're logged in to Yahoo in Chrome, then click **Refresh from Yahoo**.
 
 ## Where things live
@@ -73,7 +77,8 @@ Environment variables, defaults in `src/ftna/config.py`:
 
 | Variable | Default |
 |---|---|
-| `FTNA_SEASON_START` / `FTNA_SEASON_END` | `2026-10-20` / `2027-04-11`. Check against the NBA calendar. |
+| `FTNA_SEASON_START` / `FTNA_SEASON_END` | `2026-10-20` / `2027-04-11` (first and last day of ESPN's 2026-27 schedule) |
+| `FTNA_PROJECTIONS_CSV` | `../DraftUtils/assets/adam_2026_10_18.csv`, used until there are box scores |
 | `FTNA_SCHEDULE_YEAR` | `2027` (ESPN's name for 2026-27) |
 | `FTNA_DB_PATH` | `data/nba_boxscores_2026_27.duckdb` |
 | `FTNA_PORT` | `8300`. If you change it, also change `API` in `extension/background.js`. |

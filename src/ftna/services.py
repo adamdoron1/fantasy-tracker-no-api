@@ -18,7 +18,6 @@ from fantasy_basketball_tracker.rest_of_season_projector import (
     compute_replacement_stats,
     project_rest_of_season,
 )
-from fantasy_basketball_tracker.games_remaining import get_player_team_mapping
 from fantasy_basketball_tracker.schedule_planner import (
     SLOT_ORDER,
     _normalize_name,
@@ -33,12 +32,17 @@ from fantasy_basketball_tracker.shared_data import SharedDataStore
 from fantasy_basketball_tracker.trade_ui import YAHOO_TO_STANDARD
 from fantasy_basketball_tracker.yahoo_connection import LeagueData
 
-from ftna import store
+from ftna import stats_source, store
 from ftna.config import AGGREGATION_CONFIG_PATH, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
 from ftna.crawl import ET
 from ftna.scraped_league import AllLeaguesPlayers, league_data
 
 shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
+
+
+def player_stats() -> pd.DataFrame:
+    """Per-game stats from box scores, or the preseason projections before there are any."""
+    return shared.get_aggregated_stats() if stats_source.has_boxscores() else stats_source.projected_stats()
 
 STANDINGS_CATS = ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
 
@@ -93,7 +97,7 @@ def _player_data(end_date: str, num_teams: int) -> tuple:
     """(z, stats, games, replacement) lookups; cached until NBA data is refreshed."""
     key = f"{end_date}|{num_teams}"
     if key not in _player_data_cache:
-        stats_df = shared.get_aggregated_stats()
+        stats_df = player_stats()
         games_df = shared.refresh_games_remaining(end_date)
         z, stats, games = compute_player_data(stats_df, games_df)
         _player_data_cache[key] = (z, stats, games, compute_replacement_stats(z, stats, num_teams))
@@ -197,7 +201,7 @@ def _owners(league_id: str) -> dict[str, str]:
 
 
 def free_agents(league_id: str) -> list[dict]:
-    stats_df = shared.get_aggregated_stats()
+    stats_df = player_stats()
     owners = _owners(league_id)
     z = _z_lookup(stats_df)
     injuries = {_normalize_name(r.player_name): r.injury_status for r in load_injuries_from_db(DB_PATH).itertuples()}
@@ -215,7 +219,10 @@ def free_agents(league_id: str) -> list[dict]:
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
             league_id: str | None, free_agents_only: bool) -> dict:
-    stats_df = shared.pricing_manager.get_pricing_dataframe(shared.aggregation_config, min_games=min_games)
+    if stats_source.has_boxscores():
+        stats_df = shared.pricing_manager.get_pricing_dataframe(shared.aggregation_config, min_games=min_games)
+    else:
+        stats_df = stats_source.pricing_frame(min_games)
     prices = shared.pricing_manager.calculate_prices(
         stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punt_categories or None,
     )
@@ -252,16 +259,19 @@ def schedule(league_id: str) -> dict:
         for s in slots
         if max(yahoo_slots.get(s, 0), roster_slots.get(s, 0)) > 0
     }
-    usage, last_counted = get_initial_slot_usage_from_yahoo(
-        league_instance=league, db_path=DB_PATH, slot_counts=slot_counts, max_games_per_slot=max_games,
-    )
+    if stats_source.has_boxscores():
+        usage, last_counted = get_initial_slot_usage_from_yahoo(
+            league_instance=league, db_path=DB_PATH, slot_counts=slot_counts, max_games_per_slot=max_games,
+        )
+    else:
+        usage, last_counted = {slot: 0 for slot in slot_counts}, None
     today = datetime.now(ET).date()
     start = (datetime.fromisoformat(last_counted).date() + timedelta(days=1)) if last_counted else today
     start_s = max(start, datetime.fromisoformat(SEASON_START).date()).isoformat()
-    stats_df = shared.get_aggregated_stats()
+    stats_df = player_stats()
     plans = compute_season_schedule(
         roster=roster,
-        player_team_map=get_player_team_mapping(None, DB_PATH),
+        player_team_map=stats_source.player_team_mapping(None, DB_PATH),
         schedule_by_date=get_schedule_by_date(DB_PATH, start_s, ld.end_date),
         injuries_df=load_injuries_from_db(DB_PATH),
         slot_counts=slot_counts,
@@ -333,6 +343,7 @@ class DataJob:
                 self._say(f"{step}: failed: {e}")
                 traceback.print_exc()
         shared.update_config(shared.aggregation_config)  # drop cached aggregates
+        stats_source.invalidate()
         _player_data_cache.clear()
         self.step = ""
         self.state = "failed" if failed else "done"

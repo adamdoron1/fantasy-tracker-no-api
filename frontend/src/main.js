@@ -1,5 +1,6 @@
 import "./style.css";
 import { get } from "./api.js";
+import { showStatsSource } from "./source.js";
 import { detectExtension, onExtensionMessage, startRefresh } from "./extension.js";
 import * as standings from "./views/standings.js";
 import * as projections from "./views/projections.js";
@@ -133,6 +134,7 @@ onExtensionMessage(async (msg) => {
 });
 
 drawTabs();
+showStatsSource();
 await loadLeagues();
 render();
 state.hasExtension = await detectExtension();

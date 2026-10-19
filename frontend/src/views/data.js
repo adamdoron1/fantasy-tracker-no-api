@@ -1,5 +1,6 @@
 import { get, post } from "../api.js";
 import { h, message } from "../dom.js";
+import { showStatsSource } from "../source.js";
 
 const STEPS = [
   ["schedule", "NBA schedule", "ESPN, a few seconds"],
@@ -20,6 +21,7 @@ export async function render(el) {
     logBox.textContent = s.log.join("\n");
     clearTimeout(timer);
     if (s.state === "running" && el.isConnected) timer = setTimeout(poll, 2000);
+    else showStatsSource();
   }
 
   async function start() {

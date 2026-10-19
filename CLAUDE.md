@@ -8,5 +8,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Extension: `extension/` (MV3). The worker fetches Yahoo pages; the backend decides which (`crawl.py`).
 - All stats logic is reused from `../fantasy-basketball-tracker` (editable dependency);
   `scraped_league.py` mimics the `yahoo_fantasy_api` League methods that code calls.
+- `stats_source.py` switches player stats between box scores and the projection CSV
+  (no box scores yet). It also creates an empty `boxscores` table, since tracker
+  queries fail if the table is missing.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x to match the tracker.

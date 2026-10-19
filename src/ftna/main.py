@@ -9,11 +9,12 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import services
+from ftna import services, stats_source
 from ftna.config import PORT, ROOT
 from ftna.crawl import Job, crawl
 
 log = logging.getLogger("ftna")
+stats_source.ensure_boxscores_table()
 app = FastAPI(title="Fantasy tracker (no API)")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -151,7 +152,7 @@ def data_refresh(body: DataRefresh):
 @app.get("/api/data/status")
 def data_status():
     job = services.data_job
-    return {"state": job.state, "step": job.step, "log": job.log[-50:]}
+    return {"state": job.state, "step": job.step, "log": job.log[-50:], "stats_source": stats_source.describe()}
 
 
 dist = ROOT / "frontend" / "dist"
