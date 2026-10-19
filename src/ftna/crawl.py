@@ -133,6 +133,8 @@ class Crawl:
                 my_team_id=lg["team_id"],
                 warnings=[],
             )
+            if lg["team_name"]:
+                league.setdefault("teams", {}).setdefault(lg["team_id"], {}).setdefault("name", lg["team_name"])
             store.save_league(league)
             self._add(yp.settings_url(lg["league_id"]), "settings", league_id=lg["league_id"])
 
@@ -149,15 +151,24 @@ class Crawl:
         store.save_league(league)
         if "head" in league["scoring_type"].lower():
             return  # projections and planning assume roto, like the tracker
+        # Yahoo numbers a league's teams 1..N, so the team pages can be
+        # fetched without first reading the standings.
+        num_teams = settings.get("num_teams")
+        if not num_teams:
+            league["warnings"].append("Settings page: number of teams not found")
+            store.save_league(league)
+            return
         self._add(yp.standings_url(job.league_id), "standings", league_id=job.league_id)
+        for team_id in range(1, num_teams + 1):
+            self._add(yp.team_url(job.league_id, str(team_id)), "team", league_id=job.league_id, team_id=str(team_id))
 
     def _on_standings(self, job: Job, html: str) -> None:
         league = store.load_league(job.league_id)
         parsed = yp.parse_standings(html, job.league_id)
-        if not parsed["teams"]:
-            league["warnings"].append("Standings page: no teams found")
+        started = datetime.now(ET).date() >= date.fromisoformat(SEASON_START)
         if not parsed["stats"]:
-            league["warnings"].append("Standings page: no stat totals table found")
+            if started:  # before the season there's nothing to show yet
+                league["warnings"].append("Standings page: no stat totals table found")
         elif "GP" not in parsed["stats"][0]:
             league["warnings"].append("Standings page: no GP column, so games used toward the cap is unknown")
         teams = league.setdefault("teams", {})
@@ -165,15 +176,16 @@ class Crawl:
             teams.setdefault(team_id, {})["name"] = name
         league["team_stats"] = parsed["stats"]
         store.save_league(league)
-        for team_id in parsed["teams"]:
-            self._add(yp.team_url(job.league_id, team_id), "team", league_id=job.league_id, team_id=team_id)
 
     def _on_team(self, job: Job, html: str) -> None:
         league = store.load_league(job.league_id)
         roster = yp.parse_roster(html)
         if not roster:
             league["warnings"].append(f"Team {job.team_id}: no players found")
+        for team_id, name in yp.parse_team_names(html, job.league_id).items():
+            league["teams"].setdefault(team_id, {}).setdefault("name", name)
         team = league["teams"].setdefault(job.team_id, {})
+        team.setdefault("name", f"Team {job.team_id}")
         team["roster"] = roster
         league["fetched_at"] = datetime.now(ET).isoformat(timespec="seconds")
         store.save_league(league)

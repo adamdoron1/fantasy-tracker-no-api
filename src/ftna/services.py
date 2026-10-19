@@ -72,6 +72,9 @@ def leagues() -> list[dict]:
 
 def standings(league_id: str) -> dict:
     ld = league_data(league_id)
+    if ld.team_stats_df.empty:
+        return {"teams": [], "categories": [], "my_team": ld.my_team_name, "game_cap": ld.game_cap,
+                "team_names": sorted(ld.rosters)}
     df = ld.team_stats_df.copy()
     cats = [c for c in STANDINGS_CATS if c in df.columns]
     for cat in cats:
@@ -105,6 +108,10 @@ def _player_data(end_date: str, num_teams: int) -> tuple:
 
 
 def _current_totals(team_stats: pd.DataFrame, team_name: str) -> dict:
+    if team_stats.empty:
+        # Before the season: every team starts from zero.
+        zeros = {std: 0.0 for std in YAHOO_TO_STANDARD.values()}
+        return {**zeros, "games_played": 0, "fgm": 0.0, "fga": 0.0, "ftm": 0.0, "fta": 0.0}
     row = team_stats[team_stats["Team"] == team_name]
     if row.empty:
         return {}
@@ -132,7 +139,7 @@ def _project(ld: LeagueData, team_rosters: dict[str, list[str]]) -> list:
             z_lookup=z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
         ))
     if not out:
-        raise ValueError("No team stat totals were found on the standings page")
+        raise ValueError("None of the teams on the standings page match the rosters")
     return out
 
 

@@ -34,7 +34,11 @@ def settings_url(league_id: str) -> str:
 
 
 def standings_url(league_id: str) -> str:
-    return f"{YAHOO_BASE}/nba/{league_id}/standings"
+    # The default "Live Standings" page fills itself in with JavaScript, so its
+    # HTML has no table. opt_out=1 serves the classic page instead. Note that
+    # Yahoo remembers the choice: the site shows classic standings until Live
+    # Standings is turned back on.
+    return f"{YAHOO_BASE}/nba/{league_id}/standings?opt_out=1"
 
 
 def team_url(league_id: str, team_id: str, date: str | None = None) -> str:
@@ -59,12 +63,21 @@ def _path(href: str) -> str:
     return urlparse(href).path.rstrip("/")
 
 
+# Link texts that name a page rather than a league or team.
+_GENERIC_LINK_TEXT = {"my team", "team", "league", "roster", "view", "edit", "stats", "matchups", "standings"}
+
+
+def _name_text(a: Tag) -> str:
+    text = _text(a)
+    return "" if text.lower() in _GENERIC_LINK_TEXT or text.isdigit() else text
+
+
 def parse_home(html: str) -> list[dict]:
     """Leagues on the NBA home page: [{league_id, team_id, league_name, team_name}]."""
     leagues: dict[str, dict] = {}
     for a in _soup(html).find_all("a", href=True):
         path = _path(a["href"])
-        text = _text(a)
+        text = _name_text(a)
         if m := re.fullmatch(r"/nba/(\d+)/(\d+)", path):
             entry = leagues.setdefault(m[1], {"league_id": m[1], "league_name": "", "team_name": ""})
             entry["team_id"] = m[2]
@@ -176,6 +189,19 @@ def parse_standings(html: str, league_id: str) -> dict:
                     row[column] = values[header]
             stats.append(row)
     return {"teams": teams, "stats": stats}
+
+
+def parse_team_names(html: str, league_id: str) -> dict[str, str]:
+    """{team_id: name} from links to /nba/<league>/<team> on any league page,
+    such as the team switcher on a team page."""
+    names: dict[str, str] = {}
+    team_link = re.compile(rf"/nba/{league_id}/(\d+)$")
+    for a in _soup(html).find_all("a", href=True):
+        m = team_link.search(_path(a["href"]))
+        text = _name_text(a)
+        if m and text:
+            names.setdefault(m[1], text)
+    return names
 
 
 def parse_roster(html: str) -> list[dict]:

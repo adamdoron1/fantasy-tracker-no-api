@@ -7,6 +7,14 @@ const FMT = { "FG%": "pct", "FT%": "pct" };
 export async function render(el, { leagueId, league }) {
   const data = await load(el, () => get(`/api/league/${leagueId}/standings`));
   if (!data) return;
+  if (!data.teams.length) {
+    el.replaceChildren(
+      h("div", { class: "view-head" }, h("h2", {}, "Standings")),
+      h("p", { class: "muted" }, "No season stats yet: the season hasn't started. Rosters are loaded, so Team z, projections, trades and pickups already work."),
+      h("ul", {}, data.team_names.map((n) => h("li", { class: n === data.my_team ? "strong" : "" }, n))),
+    );
+    return;
+  }
   const cats = data.categories;
   const columns = [
     { key: "Team" },
