@@ -10,7 +10,7 @@ import pandas as pd
 from fantasy_basketball_tracker.rest_of_season_projector import extract_league_game_cap
 from fantasy_basketball_tracker.yahoo_connection import LeagueData
 
-from ftna import store
+from ftna import names, store
 from ftna.config import SEASON_END, SEASON_START
 from ftna.crawl import ET
 
@@ -28,7 +28,7 @@ class ScrapedTeam:
             d = day.isoformat() if isinstance(day, date) else str(day)
             saved = store.load_lineup(self.league.league_id, self.team_id, d)
             if saved is not None:
-                return saved
+                return names.translate_roster(saved)
             if d < datetime.now(ET).date().isoformat():
                 raise LookupError(f"No saved lineup for {d}")
         return self.league.data["teams"].get(self.team_id, {}).get("roster", [])
@@ -36,7 +36,7 @@ class ScrapedTeam:
 
 class ScrapedLeague:
     def __init__(self, data: dict):
-        self.data = data
+        self.data = names.translate_league(data)
         self.league_id = data["league_id"]
 
     def _key(self, team_id: str) -> str:
@@ -119,7 +119,7 @@ def league_data(league_id: str) -> LeagueData:
     if data is None:
         raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
     league = ScrapedLeague(data)
-    teams = data.get("teams", {})
+    teams = league.data.get("teams", {})
     try:
         game_cap = extract_league_game_cap(league)
     except ValueError:

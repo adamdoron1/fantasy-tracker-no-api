@@ -11,5 +11,7 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - `stats_source.py` switches player stats between box scores and the projection CSV
   (no box scores yet). It also creates an empty `boxscores` table, since tracker
   queries fail if the table is missing.
+- `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
+  wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x to match the tracker.

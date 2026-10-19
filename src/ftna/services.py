@@ -28,21 +28,14 @@ from fantasy_basketball_tracker.schedule_planner import (
     get_user_roster_with_positions,
     infer_slot_counts_from_roster,
 )
-from fantasy_basketball_tracker.shared_data import SharedDataStore
 from fantasy_basketball_tracker.trade_ui import YAHOO_TO_STANDARD
 from fantasy_basketball_tracker.yahoo_connection import LeagueData
 
-from ftna import stats_source, store
-from ftna.config import AGGREGATION_CONFIG_PATH, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
+from ftna import names, stats_source, store
+from ftna.config import DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
 from ftna.crawl import ET
 from ftna.scraped_league import AllLeaguesPlayers, league_data
-
-shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
-
-
-def player_stats() -> pd.DataFrame:
-    """Per-game stats from box scores, or the preseason projections before there are any."""
-    return shared.get_aggregated_stats() if stats_source.has_boxscores() else stats_source.projected_stats()
+from ftna.stats_source import player_stats, shared
 
 STANDINGS_CATS = ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
 
@@ -85,8 +78,13 @@ def standings(league_id: str) -> dict:
     return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap}
 
 
+def _load_league(league_id: str) -> dict | None:
+    """A saved league with roster names in the stats' spelling."""
+    return names.translate_league(store.load_league(league_id))
+
+
 def rosters(league_id: str) -> dict:
-    data = store.load_league(league_id) or {}
+    data = _load_league(league_id) or {}
     teams = {t.get("name", tid): t.get("roster", []) for tid, t in data.get("teams", {}).items()}
     return {"teams": teams, "my_team": league_data(league_id).my_team_name}
 
@@ -200,7 +198,7 @@ def _z_lookup(stats_df: pd.DataFrame) -> dict[str, float]:
 
 def _owners(league_id: str) -> dict[str, str]:
     """Normalized player name -> fantasy team name."""
-    data = store.load_league(league_id) or {}
+    data = _load_league(league_id) or {}
     return {
         _normalize_name(p["name"]): t.get("name", tid)
         for tid, t in data.get("teams", {}).items() for p in t.get("roster", [])
@@ -349,7 +347,6 @@ class DataJob:
                 failed = True
                 self._say(f"{step}: failed: {e}")
                 traceback.print_exc()
-        shared.update_config(shared.aggregation_config)  # drop cached aggregates
         stats_source.invalidate()
         _player_data_cache.clear()
         self.step = ""
@@ -397,7 +394,7 @@ def team_z(league_id: str, ignore: list[str]) -> dict:
     Players without stats are skipped rather than counted as zero, which would
     drag every category toward the league mean.
     """
-    data = store.load_league(league_id)
+    data = _load_league(league_id)
     if data is None:
         raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
     teams = data.get("teams", {})

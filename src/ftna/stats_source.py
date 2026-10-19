@@ -8,12 +8,16 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 from fantasy_basketball_tracker import games_remaining
+from fantasy_basketball_tracker.shared_data import SharedDataStore
 
-from ftna.config import DB_PATH, PROJECTIONS_CSV
+from ftna.config import AGGREGATION_CONFIG_PATH, DB_PATH, PROJECTIONS_CSV
+
+shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
 
 _tracker_player_team_mapping = games_remaining.get_player_team_mapping
 _has_boxscores: bool | None = None
 _projections: pd.DataFrame | None = None
+_projected_stats: pd.DataFrame | None = None
 
 
 # Same columns, in the same order, as the table get_boxscore_data creates on
@@ -56,9 +60,16 @@ def has_boxscores() -> bool:
 
 
 def invalidate() -> None:
-    global _has_boxscores, _projections
+    global _has_boxscores, _projections, _projected_stats
     _has_boxscores = None
     _projections = None
+    _projected_stats = None
+    shared.update_config(shared.aggregation_config)  # drops cached aggregates
+
+
+def player_stats() -> pd.DataFrame:
+    """Per-game stats from box scores, or the preseason projections before there are any."""
+    return shared.get_aggregated_stats() if has_boxscores() else projected_stats()
 
 
 def describe() -> dict:
@@ -76,7 +87,13 @@ def _projection_csv() -> pd.DataFrame:
 
 def projected_stats() -> pd.DataFrame:
     """The projection CSV in the shape aggregate_from_database returns."""
-    p = _projection_csv()
+    global _projected_stats
+    if _projected_stats is None:
+        _projected_stats = _projected_frame(_projection_csv())
+    return _projected_stats
+
+
+def _projected_frame(p: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({
         "player_name": p["Name"],
         "games_played": p["G"],
