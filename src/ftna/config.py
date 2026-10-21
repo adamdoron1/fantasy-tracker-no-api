@@ -11,9 +11,7 @@ DB_PATH = os.environ.get("FTNA_DB_PATH", str(DATA_DIR / "nba_boxscores_2026_27.d
 AGGREGATION_CONFIG_PATH = str(DATA_DIR / "aggregation_config.json")
 
 # Per-game projections (DraftUtils format) used until the database has box scores.
-PROJECTIONS_CSV = os.environ.get(
-    "FTNA_PROJECTIONS_CSV", str(ROOT.parent / "DraftUtils" / "assets" / "adam_2026_10_18.csv")
-)
+PROJECTIONS_CSV = os.environ.get("FTNA_PROJECTIONS_CSV", str(ROOT / "projections" / "adam_2026_10_18.csv"))
 
 # Check these against the published NBA calendar.
 SEASON_START = os.environ.get("FTNA_SEASON_START", "2026-10-20")

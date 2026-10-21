@@ -10,15 +10,22 @@ import traceback
 from datetime import datetime, timedelta
 
 import pandas as pd
-from fantasy_basketball_tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
-from fantasy_basketball_tracker.pricing import calculate_total_z, calculate_z_scores, merge_prices_with_stats
-from fantasy_basketball_tracker.rest_of_season_projector import (
+
+from ftna import names, stats_source, store
+from ftna.config import DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
+from ftna.crawl import ET
+from ftna.scraped_league import AllLeaguesPlayers, league_data
+from ftna.stats_source import player_stats, shared
+from ftna.tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
+from ftna.tracker.league_data import YAHOO_TO_STANDARD, LeagueData
+from ftna.tracker.pricing import calculate_total_z, calculate_z_scores, merge_prices_with_stats
+from ftna.tracker.rest_of_season_projector import (
     calculate_projected_standings,
     compute_player_data,
     compute_replacement_stats,
     project_rest_of_season,
 )
-from fantasy_basketball_tracker.schedule_planner import (
+from ftna.tracker.schedule_planner import (
     SLOT_ORDER,
     _normalize_name,
     compute_season_schedule,
@@ -28,14 +35,6 @@ from fantasy_basketball_tracker.schedule_planner import (
     get_user_roster_with_positions,
     infer_slot_counts_from_roster,
 )
-from fantasy_basketball_tracker.trade_ui import YAHOO_TO_STANDARD
-from fantasy_basketball_tracker.yahoo_connection import LeagueData
-
-from ftna import names, stats_source, store
-from ftna.config import DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
-from ftna.crawl import ET
-from ftna.scraped_league import AllLeaguesPlayers, league_data
-from ftna.stats_source import player_stats, shared
 
 STANDINGS_CATS = ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
 
@@ -328,8 +327,8 @@ class DataJob:
         self.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
 
     def _run(self, steps: list[str]) -> None:
-        from fantasy_basketball_tracker.get_boxscore_data import load_boxscores_to_duckdb
-        from fantasy_basketball_tracker.nba_schedule import fetch_nba_schedule
+        from ftna.tracker.get_boxscore_data import load_boxscores_to_duckdb
+        from ftna.tracker.nba_schedule import fetch_nba_schedule
 
         actions = {
             "schedule": lambda: f"{fetch_nba_schedule(season_year=SCHEDULE_SEASON_YEAR, db_path=DB_PATH)} team-games",

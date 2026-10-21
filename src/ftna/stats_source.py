@@ -7,10 +7,10 @@ from pathlib import Path
 
 import duckdb
 import pandas as pd
-from fantasy_basketball_tracker import games_remaining
-from fantasy_basketball_tracker.shared_data import SharedDataStore
 
 from ftna.config import AGGREGATION_CONFIG_PATH, DB_PATH, PROJECTIONS_CSV
+from ftna.tracker import games_remaining
+from ftna.tracker.shared_data import SharedDataStore
 
 shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
 

@@ -6,9 +6,9 @@ Alexander-Walker". Rosters are translated to the stats' spelling as they
 enter the app, so every lookup downstream (projections, z-scores, free
 agents) finds the player.
 """
-from fantasy_basketball_tracker.schedule_planner import _normalize_name
 
 from ftna.stats_source import player_stats
+from ftna.tracker.schedule_planner import _normalize_name
 
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 

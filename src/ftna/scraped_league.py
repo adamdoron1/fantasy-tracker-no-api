@@ -7,12 +7,12 @@ the data the extension saved, so that code runs unchanged.
 from datetime import date, datetime
 
 import pandas as pd
-from fantasy_basketball_tracker.rest_of_season_projector import extract_league_game_cap
-from fantasy_basketball_tracker.yahoo_connection import LeagueData
 
 from ftna import names, store
 from ftna.config import SEASON_END, SEASON_START
 from ftna.crawl import ET
+from ftna.tracker.league_data import LeagueData
+from ftna.tracker.rest_of_season_projector import extract_league_game_cap
 
 STAT_COLUMNS = ["Team", "GP", "FGM", "FGA", "FG%", "FTM", "FTA", "FT%",
                 "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]

@@ -3,7 +3,9 @@
 The fantasy-basketball-tracker dashboard as a web app that doesn't need the
 Yahoo Fantasy API. A Chrome extension downloads your Yahoo league pages using
 your normal Yahoo login, and a Python backend reads them and runs the
-tracker's pricing, projection, trade and schedule code.
+pricing, projection, trade and schedule code. That code was copied from
+fantasy-basketball-tracker and DraftUtils into `src/ftna/tracker/`, so this
+repo stands alone.
 
 ```
 Vite app ──"refresh"──▶ extension ──page request──▶ Yahoo (your login)
@@ -21,14 +23,7 @@ the selected one.
 
 ## Setup
 
-Needs `uv`, Node, Chrome, and these sibling folders:
-
-```
-parent/
-├── fantasy-tracker-no-api/       ← this repo
-├── fantasy-basketball-tracker/   ← reused for all the stats logic
-└── DraftUtils/                   ← needed by the tracker
-```
+Needs `uv`, Node and Chrome.
 
 ```bash
 uv sync
@@ -65,6 +60,8 @@ which source is in use. Once the first box scores are loaded, it switches to the
 | `src/ftna/yahoo_pages.py` | Yahoo page URLs and the parsers |
 | `src/ftna/crawl.py` | the download queue the extension works through |
 | `src/ftna/scraped_league.py` | saved pages presented as a `yahoo_fantasy_api` League, so the tracker's code runs unchanged |
+| `src/ftna/tracker/` | stats logic copied from fantasy-basketball-tracker and DraftUtils (sources and commits in its `__init__.py`) |
+| `projections/` | preseason projections, used until there are box scores |
 | `src/ftna/services.py` | standings, projections, trade, pickups, pricing, schedule |
 | `src/ftna/main.py` | FastAPI endpoints |
 | `extension/` | Chrome extension (MV3) |
@@ -78,7 +75,7 @@ Environment variables, defaults in `src/ftna/config.py`:
 | Variable | Default |
 |---|---|
 | `FTNA_SEASON_START` / `FTNA_SEASON_END` | `2026-10-20` / `2027-04-11` (first and last day of ESPN's 2026-27 schedule) |
-| `FTNA_PROJECTIONS_CSV` | `../DraftUtils/assets/adam_2026_10_18.csv`, used until there are box scores |
+| `FTNA_PROJECTIONS_CSV` | `projections/adam_2026_10_18.csv`, used until there are box scores |
 | `FTNA_SCHEDULE_YEAR` | `2027` (ESPN's name for 2026-27) |
 | `FTNA_DB_PATH` | `data/nba_boxscores_2026_27.duckdb` |
 | `FTNA_PORT` | `8300`. If you change it, also change `API` in `extension/background.js`. |
