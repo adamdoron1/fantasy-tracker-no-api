@@ -1,6 +1,7 @@
-// Downloads Yahoo pages for the tracker backend.
+// Downloads Yahoo pages for the tracker backend, and sends lineup changes.
 //
-// The backend decides which page comes next; this worker only fetches it.
+// The backend decides which page comes next (or which form to post); this
+// worker only fetches it.
 // Fetches from here carry the browser's Yahoo cookies thanks to the host
 // permission, so no Yahoo tab needs to be open. The app page keeps a port
 // open to this worker during a refresh, which also keeps the worker awake.
@@ -35,8 +36,15 @@ async function api(path, body) {
   return r.json();
 }
 
-async function download(url) {
-  const r = await fetch(url, { credentials: "include" });
+// A GET, or for a lineup change the form POST Yahoo's "Save Changes" sends.
+async function download(job) {
+  const init = { credentials: "include" };
+  if (job.method === "POST") {
+    init.method = "POST";
+    init.headers = { "Content-Type": "application/x-www-form-urlencoded" };
+    init.body = job.body;
+  }
+  const r = await fetch(job.url, init);
   return { status: r.status, final_url: r.url, html: await r.text() };
 }
 
@@ -52,7 +60,7 @@ async function refresh(port, options) {
     let reply = await api("/api/crawl/start", options);
     while (reply.job) {
       send(port, { type: "progress", status: reply.status, url: reply.job.url });
-      const page = await download(reply.job.url);
+      const page = await download(reply.job);
       reply = await api("/api/crawl/result", { id: reply.job.id, ...page });
       if (reply.job) await sleep(PAUSE_MS + Math.random() * 1000);
     }

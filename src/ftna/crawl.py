@@ -8,6 +8,7 @@ so on. Only one crawl runs at a time.
 import threading
 import time
 from collections import deque
+from urllib.parse import urlencode
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -22,10 +23,12 @@ ET = ZoneInfo("America/New_York")
 class Job:
     id: int
     url: str
-    kind: str  # home | settings | standings | team | lineup
+    kind: str  # home | settings | standings | team | lineup | lineup_read | lineup_submit | lineup_verify
     league_id: str = ""
     team_id: str = ""
     date: str = ""
+    method: str = "GET"
+    body: str = ""  # form-encoded, for POST
 
 
 @dataclass
@@ -47,6 +50,10 @@ class Crawl:
         self._next_id = 1
         self._only_leagues: set[str] = set()
         self._history = True
+        self._moves: dict[str, str] = {}
+        # Latest lineup form per (league_id, team_id); holds the crumb, so it
+        # never leaves the server whole (see lineup_view).
+        self.lineups: dict[tuple[str, str], dict] = {}
         self.status = CrawlState()
 
     def _add(self, url: str, kind: str, **kw) -> None:
@@ -54,14 +61,24 @@ class Crawl:
         self._next_id += 1
         self.status.pages_total += 1
 
-    def start(self, leagues: list[str] | None, history: bool) -> Job | None:
+    def start(self, leagues: list[str] | None, history: bool, lineup: dict | None = None) -> Job | None:
+        """Start a refresh, or with ``lineup`` ({league_id, team_id, moves}) a lineup job:
+        read the team's lineup form, and if ``moves`` ({player_id: slot}) is
+        non-empty, submit those moves and check Yahoo applied them."""
         with self._lock:
             self._queue.clear()
             self._pending.clear()
             self._only_leagues = set(leagues or [])
             self._history = history
-            self.status = CrawlState(state="running", message="Finding your leagues", started_at=time.time())
-            self._add(yp.home_url(), "home")
+            if lineup:
+                self._moves = dict(lineup.get("moves") or {})
+                verb = "Changing" if self._moves else "Reading"
+                self.status = CrawlState(state="running", message=f"{verb} lineup", started_at=time.time())
+                self._add(yp.team_url(lineup["league_id"], lineup["team_id"]), "lineup_read",
+                          league_id=lineup["league_id"], team_id=lineup["team_id"])
+            else:
+                self.status = CrawlState(state="running", message="Finding your leagues", started_at=time.time())
+                self._add(yp.home_url(), "home")
             return self._take()
 
     def _take(self) -> Job | None:
@@ -69,7 +86,8 @@ class Crawl:
             return None
         if not self._queue:
             self.status.state = "done"
-            self.status.message = f"Refreshed {self.status.pages_done} pages"
+            if not self.status.message.startswith(("Lineup", "Read lineup")):
+                self.status.message = f"Refreshed {self.status.pages_done} pages"
             self.status.finished_at = time.time()
             return None
         job = self._queue.popleft()
@@ -92,8 +110,11 @@ class Crawl:
                 store.save_raw(_raw_name(job), html)
                 try:
                     self._handle(job, html)
-                except Exception as e:  # keep going; one bad page shouldn't stop the rest
-                    self.status.warnings.append(f"Could not read {job.url}: {e}")
+                except Exception as e:
+                    if job.kind.startswith("lineup_"):  # a lineup change must never half-succeed quietly
+                        self._fail(f"Lineup change stopped: {e}")
+                    else:  # keep going; one bad page shouldn't stop the rest
+                        self.status.warnings.append(f"Could not read {job.url}: {e}")
             return self._take()
 
     def cancel(self, message: str = "Cancelled") -> None:
@@ -118,6 +139,47 @@ class Crawl:
             self._on_team(job, html)
         elif job.kind == "lineup":
             store.save_lineup(job.league_id, job.team_id, job.date, yp.parse_roster(html))
+        elif job.kind == "lineup_read":
+            self._on_lineup_read(job, html)
+        elif job.kind in ("lineup_submit", "lineup_verify"):
+            self._on_lineup_result(job, html)
+
+    def _on_lineup_read(self, job: Job, html: str) -> None:
+        form = yp.parse_lineup_form(html)
+        if form is None:
+            self._fail("No lineup form on the team page. Check data/raw/lineup_read_*.html.")
+            return
+        self.lineups[(job.league_id, job.team_id)] = form
+        if not self._moves:
+            self.status.message = f"Read lineup for {form['date']}"
+            return
+        try:
+            body = yp.lineup_body(form, self._moves)
+        except ValueError as e:
+            self._fail(f"Nothing sent to Yahoo: {e}")
+            return
+        self.status.message = "Sending lineup to Yahoo"
+        self._add(yp.lineup_edit_url(form["action"]), "lineup_submit", league_id=job.league_id,
+                  team_id=job.team_id, date=form["date"], method="POST", body=urlencode([tuple(f) for f in body]))
+
+    def _on_lineup_result(self, job: Job, html: str) -> None:
+        form = yp.parse_lineup_form(html)
+        if form is None:
+            if job.kind == "lineup_verify":
+                self._fail("Sent, but couldn't read the lineup back to check it. Look at your team on Yahoo.")
+            else:  # Yahoo answered with some other page; read the team page to check
+                self._add(yp.team_url(job.league_id, job.team_id), "lineup_verify",
+                          league_id=job.league_id, team_id=job.team_id)
+            return
+        self.lineups[(job.league_id, job.team_id)] = form
+        slots = {p["player_id"]: (p["name"], p["slot"]) for p in form["players"]}
+        wrong = [f"{slots.get(pid, (pid, '?'))[0]} is in {slots.get(pid, (pid, '?'))[1]}, not {slot}"
+                 for pid, slot in self._moves.items() if slots.get(pid, ("", ""))[1] != slot]
+        if wrong:
+            self._fail("Yahoo didn't apply the change: " + "; ".join(wrong) + ". See data/raw/lineup_*.html.")
+        else:
+            moved = ", ".join(f"{slots[pid][0]} → {slot}" for pid, slot in self._moves.items())
+            self.status.message = f"Lineup changed on Yahoo for {form['date']}: {moved}"
 
     def _on_home(self, html: str) -> None:
         found = yp.parse_home(html)

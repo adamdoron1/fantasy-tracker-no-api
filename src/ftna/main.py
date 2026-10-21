@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import services, stats_source
+from ftna import services, stats_source, store
 from ftna.config import PORT, ROOT
 from ftna.crawl import Job, crawl
 
@@ -30,9 +30,16 @@ async def error_as_json(request: Request, exc: Exception):
 
 # --- crawl (used by the extension) -------------------------------------------
 
+class LineupRequest(BaseModel):
+    league_id: str
+    team_id: str
+    moves: dict[str, str] = {}  # player_id -> slot; empty just reads the lineup
+
+
 class CrawlStart(BaseModel):
     leagues: list[str] | None = None
     history: bool = True
+    lineup: LineupRequest | None = None
 
 
 class PageResult(BaseModel):
@@ -48,7 +55,7 @@ def _crawl_reply(job: Job | None) -> dict:
 
 @app.post("/api/crawl/start")
 def crawl_start(body: CrawlStart):
-    return _crawl_reply(crawl.start(body.leagues, body.history))
+    return _crawl_reply(crawl.start(body.leagues, body.history, body.lineup.model_dump() if body.lineup else None))
 
 
 @app.post("/api/crawl/result")
@@ -124,6 +131,22 @@ def post_team_z(league_id: str, body: TeamZBody):
 @app.get("/api/league/{league_id}/free-agents")
 def get_free_agents(league_id: str):
     return services.free_agents(league_id)
+
+
+@app.get("/api/league/{league_id}/lineup")
+def get_lineup(league_id: str):
+    """My team's lineup as last read from Yahoo (without the form's crumb)."""
+    league = store.load_league(league_id)
+    if league is None:
+        raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
+    team_id = league["my_team_id"]
+    form = crawl.lineups.get((league_id, team_id))
+    return {
+        "team_id": team_id,
+        "team_name": league.get("teams", {}).get(team_id, {}).get("name"),
+        "date": form and form["date"],
+        "players": form and form["players"],
+    }
 
 
 @app.get("/api/league/{league_id}/schedule")

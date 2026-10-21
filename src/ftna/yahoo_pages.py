@@ -236,3 +236,66 @@ def parse_roster(html: str) -> list[dict]:
             "status": status,
         })
     return players
+
+
+def lineup_edit_url(action: str) -> str:
+    return action if action.startswith("http") else f"{YAHOO_BASE}{action}"
+
+
+def parse_lineup_form(html: str) -> dict | None:
+    """The lineup form on a team page, or None if the page has none.
+
+    Returns {"action", "date", "fields": [[name, value], ...] in page order,
+    "players": [{player_id, name, slot, options, locked}]}. Each player's
+    dropdown is a <select> named by his Yahoo id; a player whose game has
+    started has no (or a disabled) dropdown and is marked locked. "fields"
+    holds what a browser would submit, so it includes the crumb: keep it on
+    the server.
+    """
+    soup = _soup(html)
+    form = soup.find("form", id="roster-edit-form") or soup.find("form", action=re.compile(r"/editroster$"))
+    if form is None:
+        return None
+    fields: list[list[str]] = []
+    players: list[dict] = []
+    for el in form.find_all(["input", "select"]):
+        name = el.get("name")
+        if not name or el.has_attr("disabled"):
+            continue
+        if el.name == "input":
+            if el.get("type") in ("checkbox", "radio") and not el.has_attr("checked"):
+                continue
+            fields.append([name, el.get("value", "")])
+            continue
+        options = [o.get("value", _text(o)) for o in el.find_all("option")]
+        chosen = next((o.get("value", _text(o)) for o in el.find_all("option") if o.has_attr("selected")), options[0] if options else "")
+        fields.append([name, chosen])
+        row = el.find_parent("tr")
+        link = row and next((a for a in row.find_all("a", href=True) if _PLAYER_LINK_RE.search(a["href"]) and _text(a)), None)
+        players.append({"player_id": name, "name": _text(link) if link else name, "slot": chosen,
+                        "options": options, "locked": False})
+    editable = {p["player_id"] for p in players}
+    for p in parse_roster(html):
+        if p["player_id"] not in editable:
+            players.append({"player_id": p["player_id"], "name": p["name"], "slot": p["selected_position"],
+                            "options": [], "locked": True})
+    date = next((v for n, v in fields if n == "date"), "")
+    return {"action": form.get("action", ""), "date": date, "fields": fields, "players": players}
+
+
+def lineup_body(form: dict, moves: dict[str, str]) -> list[list[str]]:
+    """The form fields with the given {player_id: slot} moves applied.
+
+    Raises ValueError, before anything is sent, if a move names a player who
+    is locked or not on the form, or a slot his dropdown doesn't offer.
+    """
+    by_id = {p["player_id"]: p for p in form["players"]}
+    for pid, slot in moves.items():
+        p = by_id.get(pid)
+        if p is None:
+            raise ValueError(f"Player {pid} isn't on this lineup")
+        if p["locked"]:
+            raise ValueError(f"{p['name']} is locked (his game has started)")
+        if slot not in p["options"]:
+            raise ValueError(f"{p['name']} can't go in {slot}; Yahoo offers {', '.join(p['options'])}")
+    return [[n, moves.get(n, v)] for n, v in form["fields"]]
