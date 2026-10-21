@@ -9,11 +9,12 @@ import time
 import traceback
 from datetime import datetime, timedelta
 
+import duckdb
 import pandas as pd
 
-from ftna import names, stats_source, store
+from ftna import balance, names, stats_source, store
 from ftna.config import DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
-from ftna.crawl import ET
+from ftna.crawl import ET, crawl
 from ftna.scraped_league import AllLeaguesPlayers, league_data
 from ftna.stats_source import player_stats, shared
 from ftna.tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
@@ -55,6 +56,7 @@ def leagues() -> list[dict]:
             "name": lg.get("name", lg["league_id"]),
             "scoring_type": lg.get("scoring_type", ""),
             "my_team": teams.get(lg.get("my_team_id"), {}).get("name"),
+            "my_team_id": lg.get("my_team_id"),
             "num_teams": len(teams),
             "fetched_at": lg.get("fetched_at"),
             "warnings": lg.get("warnings", []),
@@ -435,3 +437,89 @@ def team_z(league_id: str, ignore: list[str]) -> dict:
         "teams": out,
         "weights": "box score games played" if stats_source.has_boxscores() else "projected games",
     }
+
+
+# --- lineup balancing --------------------------------------------------------
+
+# Yahoo's NBA team abbreviations that ESPN's schedule spells differently.
+_YAHOO_TO_ESPN = {"NOP": "NO", "NYK": "NY", "SAS": "SA", "UTA": "UTAH", "WAS": "WSH"}
+_OUT_STATUSES = {"O", "INJ", "SUSP", "NA", "IR", "IR+"}
+
+
+def _teams_playing(date: str) -> set[str]:
+    """ESPN abbreviations of NBA teams with a game on the date, from the local schedule."""
+    con = duckdb.connect(DB_PATH, read_only=True)
+    try:
+        rows = con.execute("SELECT team_abbreviation FROM nba_schedule WHERE game_date = ?", [date]).fetchall()
+    except duckdb.Error:
+        return set()
+    finally:
+        con.close()
+    return {r[0] for r in rows}
+
+
+def balance_plans(date: str | None) -> dict:
+    """A balanced lineup for my team in every roto league read for the date.
+
+    A player counts as playing if Yahoo's Opp column shows a game or the NBA
+    schedule has one for his team; he counts as out with a Yahoo status of
+    O, INJ, SUSP or NA. Plans are recomputed from the last reads each time.
+    """
+    date = date or datetime.now(ET).date().isoformat()
+    teams_playing = _teams_playing(date)
+    stats = player_stats()
+    z = _z_lookup(stats) if not stats.empty else {}
+    # A player missing from the stats ranks below everyone in them: not being
+    # in the projection pool means he isn't expected to be among its best.
+    z_unknown = min(z.values()) - 1 if z else 0.0
+    leagues_out = []
+    for lg in store.list_leagues():
+        if "head" in lg.get("scoring_type", "").lower():
+            continue
+        team_id = lg.get("my_team_id")
+        read = crawl.day_reads.get((lg["league_id"], team_id, date))
+        result = crawl.lineup_results.get(lg["league_id"])
+        entry = {"league_id": lg["league_id"], "name": lg.get("name"), "team_id": team_id,
+                 "team_name": lg.get("teams", {}).get(team_id, {}).get("name"), "date": date,
+                 "read": read is not None, "warnings": [], "result": result}
+        leagues_out.append(entry)
+        if read is None:
+            continue
+        settings = lg.get("settings", {})
+        slot_counts = dict(settings.get("roster_positions", {}))
+        max_games = read["max_games"]
+        if not max_games:
+            per_slot = settings.get("max_games_played") or 82
+            max_games = {s: {"played": 0, "max": n * per_slot} for s, n in slot_counts.items() if s in balance.ACTIVE}
+            entry["warnings"].append("Maximum Games table not found; assuming no games used yet")
+        players = []
+        for p in read["form"]["players"]:
+            nba = _YAHOO_TO_ESPN.get(p["nba_team"], p["nba_team"])
+            known = z.get(_normalize_name(names.to_stats_name(p["name"])))
+            players.append({
+                **p,
+                "playing": bool(p["opponent"]) or nba in teams_playing,
+                "out": p["status"] in _OUT_STATUSES,
+                "z": z_unknown if known is None else known,
+                "has_stats": known is not None,
+            })
+        if not teams_playing and not any(p["opponent"] for p in players):
+            entry["warnings"].append("No games found for this date in Yahoo's page or the NBA schedule")
+        try:
+            result_plan = balance.plan(players, slot_counts, max_games)
+        except ValueError as e:
+            entry["warnings"].append(f"Couldn't plan: {e}")
+            continue
+        entry["moves"] = result_plan["moves"]
+        entry["benched"] = result_plan["benched"]
+        entry["players"] = [
+            {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status")}
+            | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]]}
+            for p in players
+        ]
+        entry["slots"] = [
+            {"slot": s, "count": slot_counts.get(s, 0), "played": m["played"], "max": m["max"],
+             "today": result_plan["games"].get(s, 0)}
+            for s, m in max_games.items()
+        ]
+    return {"date": date, "leagues": leagues_out}

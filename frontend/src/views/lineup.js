@@ -3,8 +3,17 @@ import { get } from "../api.js";
 import { detectExtension, startRefresh } from "../extension.js";
 import { h, load, message } from "../dom.js";
 import { table } from "../table.js";
+import { renderBalance } from "./balance.js";
 
-export async function render(el, { leagueId }) {
+export async function render(el, ctx) {
+  const balanceBox = h("div");
+  const single = h("div");
+  el.replaceChildren(balanceBox, h("hr", { class: "sep" }), single);
+  renderBalance(balanceBox);
+  renderLineup(single, ctx);
+}
+
+async function renderLineup(el, { leagueId }) {
   const data = await load(el, () => get(`/api/league/${leagueId}/lineup`));
   if (!data) return;
   const status = h("div");
@@ -18,7 +27,7 @@ export async function render(el, { leagueId }) {
     startRefresh({ lineup: { league_id: leagueId, team_id: data.team_id, moves: moves || {} } });
   }
 
-  const head = h("div", { class: "view-head" }, h("h2", {}, `Lineup · ${data.team_name || "my team"}`),
+  const head = h("div", { class: "view-head" }, h("h2", {}, `Edit lineup · ${data.team_name || "my team"}`),
     h("button", { class: "secondary", onclick: () => run(null) }, data.players ? "Reload from Yahoo" : "Load from Yahoo"));
 
   if (!data.players) {

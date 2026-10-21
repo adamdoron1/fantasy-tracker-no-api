@@ -14,5 +14,7 @@ extension (the Yahoo API is closed). See README.md for the flow.
   queries fail if the table is missing.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
+- Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
+  and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.

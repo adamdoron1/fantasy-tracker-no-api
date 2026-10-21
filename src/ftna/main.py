@@ -33,13 +33,15 @@ async def error_as_json(request: Request, exc: Exception):
 class LineupRequest(BaseModel):
     league_id: str
     team_id: str
+    date: str | None = None  # YYYY-MM-DD; today if omitted
     moves: dict[str, str] = {}  # player_id -> slot; empty just reads the lineup
 
 
 class CrawlStart(BaseModel):
     leagues: list[str] | None = None
     history: bool = True
-    lineup: LineupRequest | None = None
+    lineup: LineupRequest | None = None  # one team, from the Lineup tab
+    lineups: list[LineupRequest] | None = None  # several, from lineup balancing
 
 
 class PageResult(BaseModel):
@@ -55,7 +57,8 @@ def _crawl_reply(job: Job | None) -> dict:
 
 @app.post("/api/crawl/start")
 def crawl_start(body: CrawlStart):
-    return _crawl_reply(crawl.start(body.leagues, body.history, body.lineup.model_dump() if body.lineup else None))
+    lineups = [lu.model_dump() for lu in (body.lineups or ([body.lineup] if body.lineup else []))]
+    return _crawl_reply(crawl.start(body.leagues, body.history, lineups or None))
 
 
 @app.post("/api/crawl/result")
@@ -147,6 +150,12 @@ def get_lineup(league_id: str):
         "date": form and form["date"],
         "players": form and form["players"],
     }
+
+
+@app.get("/api/balance")
+def get_balance(date: str | None = None):
+    """Balanced lineup plans for my team in every roto league read for this date."""
+    return services.balance_plans(date)
 
 
 @app.get("/api/league/{league_id}/schedule")

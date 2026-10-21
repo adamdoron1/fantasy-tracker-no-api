@@ -53,6 +53,20 @@ projection file (`FTNA_PROJECTIONS_CSV`, DraftUtils format). The header shows
 which source is in use. Once the first box scores are loaded, it switches to them.
 2. Make sure you're logged in to Yahoo in Chrome, then click **Refresh from Yahoo**.
 
+## Lineups
+
+The **Lineup** tab changes lineups on Yahoo through the extension; nothing is
+sent until you confirm.
+
+- **Balance roto lineups**: pick a date, **Plan from Yahoo** reads your team in
+  every roto league, and the planner puts the players with a game in active
+  slots so that Played ÷ Max (Yahoo's Maximum Games table) stays even across
+  positions. When more players have a game than there are slots, the higher
+  total z plays; players missing from the stats rank last. Locked and IL
+  players stay put. **Apply to Yahoo** sends one form per league and checks
+  Yahoo's reply; a league that fails doesn't stop the others.
+- **Edit lineup**: change single players by hand.
+
 ## Where things live
 
 | Path | What |
@@ -62,7 +76,8 @@ which source is in use. Once the first box scores are loaded, it switches to the
 | `src/ftna/scraped_league.py` | saved pages presented as a `yahoo_fantasy_api` League, so the tracker's code runs unchanged |
 | `src/ftna/tracker/` | stats logic copied from fantasy-basketball-tracker and DraftUtils (sources and commits in its `__init__.py`) |
 | `projections/` | preseason projections, used until there are box scores |
-| `src/ftna/services.py` | standings, projections, trade, pickups, pricing, schedule |
+| `src/ftna/services.py` | standings, projections, trade, pickups, pricing, schedule, lineup balancing |
+| `src/ftna/balance.py` | the lineup balancing planner (an exact assignment, via scipy) |
 | `src/ftna/main.py` | FastAPI endpoints |
 | `extension/` | Chrome extension (MV3) |
 | `frontend/` | Vite app |

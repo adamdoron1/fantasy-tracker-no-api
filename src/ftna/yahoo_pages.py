@@ -260,6 +260,12 @@ def parse_lineup_form(html: str) -> dict | None:
         return None
     fields: list[list[str]] = []
     players: list[dict] = []
+    opp_col = {}  # table -> index of its "Opp" column
+    for table in form.find_all("table"):
+        heads = table.select("thead tr")
+        labels = [_text(c) for c in heads[-1].find_all(["th", "td"])] if heads else []
+        if "Opp" in labels:
+            opp_col[id(table)] = labels.index("Opp")
     for el in form.find_all(["input", "select"]):
         name = el.get("name")
         if not name or el.has_attr("disabled"):
@@ -275,14 +281,59 @@ def parse_lineup_form(html: str) -> dict | None:
         row = el.find_parent("tr")
         link = row and next((a for a in row.find_all("a", href=True) if _PLAYER_LINK_RE.search(a["href"]) and _text(a)), None)
         players.append({"player_id": name, "name": _text(link) if link else name, "slot": chosen,
-                        "options": options, "locked": False})
+                        "options": options, "locked": False, "opponent": _opponent(row, opp_col)})
     editable = {p["player_id"] for p in players}
-    for p in parse_roster(html):
+    roster = parse_roster(html)
+    for p in roster:
         if p["player_id"] not in editable:
+            row = _player_row(form, p["player_id"])
             players.append({"player_id": p["player_id"], "name": p["name"], "slot": p["selected_position"],
-                            "options": [], "locked": True})
+                            "options": [], "locked": True, "opponent": _opponent(row, opp_col)})
+    by_id = {p["player_id"]: p for p in roster}
+    for p in players:
+        info = by_id.get(p["player_id"], {})
+        p["nba_team"] = info.get("editorial_team_abbr", "")
+        p["status"] = info.get("status", "")
     date = next((v for n, v in fields if n == "date"), "")
     return {"action": form.get("action", ""), "date": date, "fields": fields, "players": players}
+
+
+def _player_row(form: Tag, player_id: str) -> Tag | None:
+    link = form.find("a", href=re.compile(rf"/nba/players/{player_id}$"))
+    return link.find_parent("tr") if link else None
+
+
+def _opponent(row: Tag | None, opp_col: dict) -> str:
+    """Text of the row's Opp cell ("@LAL", "vs BOS 7:30 pm", ...), "" on a day off."""
+    if row is None:
+        return ""
+    table = row.find_parent("table")
+    i = opp_col.get(id(table))
+    cells = row.find_all("td", recursive=False)
+    if i is None or i >= len(cells):
+        return ""
+    text = _text(cells[i])
+    return "" if text in ("", "-", "–") else text
+
+
+def parse_max_games(html: str) -> dict[str, dict[str, int]]:
+    """The "Maximum Games" table on a team page: {slot: {"played", "max"}}.
+
+    Max already counts every slot of a position, e.g. C 164 with two C slots.
+    """
+    out: dict[str, dict[str, int]] = {}
+    for headers, rows in _tables(_soup(html)):
+        if not {"Pos", "Played", "Max"} <= set(headers):
+            continue
+        for tr in rows:
+            values = dict(zip(headers, (_text(td) for td in tr.find_all(["th", "td"]))))
+            try:
+                out[values["Pos"]] = {"played": int(values["Played"]), "max": int(values["Max"])}
+            except (KeyError, ValueError):
+                continue
+        if out:
+            break
+    return out
 
 
 def lineup_body(form: dict, moves: dict[str, str]) -> list[list[str]]:

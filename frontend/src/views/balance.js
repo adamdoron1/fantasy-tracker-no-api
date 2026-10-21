@@ -1,0 +1,97 @@
+// Balancing today's (or any day's) lineups across all roto leagues.
+import { get } from "../api.js";
+import { detectExtension, startRefresh } from "../extension.js";
+import { h, load, message } from "../dom.js";
+import { table } from "../table.js";
+
+// Kept across re-renders, which happen whenever a Yahoo run finishes.
+let chosenDate = null;
+
+function today() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+const pct = (v) => `${(100 * v).toFixed(1)}%`;
+
+export async function renderBalance(el) {
+  chosenDate = chosenDate || today();
+  const status = h("div");
+  const data = await load(el, () => get(`/api/balance?date=${chosenDate}`));
+  if (!data) return;
+
+  async function run(lineups, verb) {
+    if (!(await detectExtension())) {
+      status.replaceChildren(message("The Chrome extension isn't answering; reload it and this page.", "error"));
+      return;
+    }
+    status.replaceChildren(message(`${verb}…`));
+    startRefresh({ lineups });
+  }
+
+  const leagues = data.leagues;
+  const planned = leagues.filter((l) => l.read);
+  const withMoves = planned.filter((l) => l.moves && Object.keys(l.moves).length);
+
+  function readAll() {
+    run(leagues.map((l) => ({ league_id: l.league_id, team_id: l.team_id, date: chosenDate })), "Reading lineups from Yahoo");
+  }
+
+  function applyAll() {
+    const lines = withMoves.map((l) => {
+      const byId = Object.fromEntries(l.players.map((p) => [p.player_id, p]));
+      const moves = Object.entries(l.moves).map(([pid, slot]) => `    ${byId[pid].name}: ${byId[pid].slot} → ${slot}`);
+      return `${l.name}\n${moves.join("\n")}`;
+    });
+    if (!confirm(`Send these lineups to Yahoo for ${chosenDate}?\n\n${lines.join("\n\n")}`)) return;
+    run(withMoves.map((l) => ({ league_id: l.league_id, team_id: l.team_id, date: chosenDate, moves: l.moves })),
+      "Sending lineups to Yahoo");
+  }
+
+  const dateInput = h("input", { type: "date", value: chosenDate, onchange: (e) => { chosenDate = e.target.value; renderBalance(el); } });
+
+  el.replaceChildren(
+    h("div", { class: "view-head" }, h("h2", {}, "Balance roto lineups"),
+      h("div", { class: "controls" }, dateInput,
+        h("button", { class: "secondary", onclick: readAll }, planned.length ? "Re-read from Yahoo" : "Plan from Yahoo"),
+        withMoves.length ? h("button", { onclick: applyAll }, `Apply to Yahoo (${withMoves.length} league${withMoves.length > 1 ? "s" : ""})`) : null)),
+    h("p", { class: "muted small" },
+      "Puts the players with a game in active slots, the higher total z first when slots run out, choosing slots so " +
+      "Played ÷ Max stays even across positions. Locked and IL players stay put. Nothing is sent until you apply and confirm."),
+    status,
+    ...(planned.length ? planned.map(leagueCard) : [message("Click “Plan from Yahoo” to read your roto teams for this date.")]),
+  );
+}
+
+function leagueCard(l) {
+  const result = l.result && l.result.state !== "read"
+    ? h("p", { class: l.result.state === "failed" ? "error" : "ok-text" }, l.result.message) : null;
+  const moveCount = Object.keys(l.moves || {}).length;
+  const slotRows = (l.slots || []).map((s) => ({
+    ...s,
+    before: s.max ? s.played / s.max : 0,
+    after: s.max ? (s.played + s.today) / s.max : 0,
+  }));
+  return h("div", { class: "card" },
+    h("div", { class: "view-head" }, h("h3", {}, `${l.name} · ${l.team_name || ""}`),
+      h("span", { class: "muted small" }, moveCount ? `${moveCount} move(s)` : "no changes needed")),
+    l.warnings.length ? h("p", { class: "error small" }, l.warnings.join(" · ")) : null,
+    l.benched && l.benched.length ? h("p", { class: "small" }, `Benched with a game (no slot left): ${l.benched.join(", ")}`) : null,
+    result,
+    l.slots ? table(slotRows, [
+      { key: "slot", label: "Pos", render: (s) => (s.count > 1 ? `${s.slot} ×${s.count}` : s.slot) },
+      { key: "played", label: "Played", fmt: "int", cls: "num" },
+      { key: "max", label: "Max", fmt: "int", cls: "num" },
+      { key: "today", label: "Today", cls: "num", render: (s) => (s.today ? `+${s.today}` : "") },
+      { key: "before", label: "Used", fmt: pct, cls: "num" },
+      { key: "after", label: "After today", fmt: pct, cls: "num strong" },
+    ]) : null,
+    l.players ? table(l.players, [
+      { key: "name", label: "Player" },
+      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
+      { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
+      { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },
+      { key: "planned", label: "Plan", cls: "strong", style: (p) => (p.planned !== p.slot ? "background: var(--mine)" : "") },
+    ]) : null,
+  );
+}
