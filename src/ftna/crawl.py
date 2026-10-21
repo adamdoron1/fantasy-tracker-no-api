@@ -147,7 +147,8 @@ class Crawl:
     def _on_lineup_read(self, job: Job, html: str) -> None:
         form = yp.parse_lineup_form(html)
         if form is None:
-            self._fail("No lineup form on the team page. Check data/raw/lineup_read_*.html.")
+            self._fail("No lineup form on the team page. Yahoo only shows one on your own team; "
+                       "check data/raw/lineup_read_*.html.")
             return
         self.lineups[(job.league_id, job.team_id)] = form
         if not self._moves:

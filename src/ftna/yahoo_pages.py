@@ -79,10 +79,12 @@ def parse_home(html: str) -> list[dict]:
         path = _path(a["href"])
         text = _name_text(a)
         if m := re.fullmatch(r"/nba/(\d+)/(\d+)", path):
+            # A head-to-head league's card also links this week's opponent,
+            # after your own team: the first named link is yours.
             entry = leagues.setdefault(m[1], {"league_id": m[1], "league_name": "", "team_name": ""})
-            entry["team_id"] = m[2]
             if text and not entry["team_name"]:
-                entry["team_name"] = text
+                entry["team_name"], entry["team_id"] = text, m[2]
+            entry.setdefault("team_id", m[2])
         elif m := re.fullmatch(r"/nba/(\d+)", path):
             entry = leagues.setdefault(m[1], {"league_id": m[1], "league_name": "", "team_name": ""})
             if text and not entry["league_name"]:
