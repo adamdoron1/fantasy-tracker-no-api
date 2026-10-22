@@ -85,8 +85,8 @@ def get_leagues():
 
 
 @app.get("/api/league/{league_id}/standings")
-def get_standings(league_id: str):
-    return services.standings(league_id)
+def get_standings(league_id: str, per_game: bool = False):
+    return services.standings(league_id, per_game)
 
 
 @app.get("/api/league/{league_id}/rosters")

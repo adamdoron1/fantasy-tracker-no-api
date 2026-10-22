@@ -64,34 +64,48 @@ def leagues() -> list[dict]:
     return out
 
 
-def standings(league_id: str) -> dict:
+COUNTING_CATS = {"3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"}  # divided by GP per game
+
+
+def standings(league_id: str, per_game: bool = False) -> dict:
+    """Season standings with roto points per category.
+
+    Totals use Yahoo's own roto points when the standings page had them: they
+    rank percentages on exact makes/attempts, which the rounded rates here
+    can't. Per game divides the counting stats by GP and re-ranks them;
+    FG% and FT% are the same either way and keep Yahoo's points.
+    """
     ld = league_data(league_id)
     if ld.team_stats_df.empty:
         return {"teams": [], "categories": [], "my_team": ld.my_team_name, "game_cap": ld.game_cap,
-                "team_names": sorted(ld.rosters)}
+                "team_names": sorted(ld.rosters), "per_game": per_game}
     df = ld.team_stats_df.copy()
     cats = [c for c in STANDINGS_CATS if c in df.columns]
-    # Yahoo's own roto points when the standings page had them: they rank
-    # percentages on exact makes/attempts, which the rounded rates here can't.
     data = store.load_league(league_id) or {}
     yahoo_points = {r["Team"]: data.get("team_points", {}).get(r["team_id"])
                     for r in data.get("team_stats", [])}
-    if cats and all(yahoo_points.get(t) for t in df["Team"]):
+    has_yahoo = bool(cats) and all(yahoo_points.get(t) for t in df["Team"])
+    if per_game:
+        if "GP" not in df.columns:
+            raise ValueError("Yahoo's standings page has no GP column, so per-game standings aren't available")
+        gp = df["GP"].where(df["GP"] > 0)  # no games yet: no per-game value
         for cat in cats:
-            df[f"{cat} pts"] = [yahoo_points[t].get(cat) for t in df["Team"]]
-        df["Total"] = [yahoo_points[t].get("Total") for t in df["Team"]]
-        return {"teams": records(df.sort_values("Total", ascending=False)), "categories": cats,
-                "my_team": ld.my_team_name, "game_cap": ld.game_cap, "points_source": "yahoo"}
+            if cat in COUNTING_CATS:
+                df[cat] = df[cat] / gp
     for cat in cats:
-        # Roto points: the best team in a category gets as many points as
-        # there are teams, the worst gets 1 (fewest turnovers is best); ties
-        # share the average, as on Yahoo.
-        df[f"{cat} pts"] = df[cat].rank(ascending=(cat != "TO"), method="average")
+        if has_yahoo and (not per_game or cat not in COUNTING_CATS):
+            df[f"{cat} pts"] = [yahoo_points[t].get(cat) for t in df["Team"]]
+        else:
+            # The best team in a category gets as many points as there are
+            # teams, the worst 1 (fewest turnovers is best); ties share the
+            # average, as on Yahoo; a team with no value ranks last.
+            df[f"{cat} pts"] = df[cat].rank(ascending=(cat != "TO"), method="average", na_option="top")
     if cats:
         df["Total"] = df[[f"{c} pts" for c in cats]].sum(axis=1)
         df = df.sort_values("Total", ascending=False)
+    source = ("mixed" if per_game else "yahoo") if has_yahoo else "computed"
     return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap,
-            "points_source": "computed"}
+            "points_source": source, "per_game": per_game}
 
 
 def _load_league(league_id: str) -> dict | None:

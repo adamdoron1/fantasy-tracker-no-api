@@ -2,10 +2,34 @@ import { get } from "../api.js";
 import { h, load } from "../dom.js";
 import { table } from "../table.js";
 
-const FMT = { "FG%": "pct", "FT%": "pct" };
+const PCT = new Set(["FG%", "FT%"]);
+const SOURCE_NOTE = {
+  yahoo: " (Yahoo's own points).",
+  mixed: ": per-game ranks for the counting stats, Yahoo's own points for FG% and FT%.",
+  computed: " (computed here; refresh from Yahoo to use Yahoo's points).",
+};
 
-export async function render(el, { leagueId, league }) {
-  const data = await load(el, () => get(`/api/league/${leagueId}/standings`));
+function getMode() {
+  try {
+    return localStorage.getItem("ftna.standingsMode") === "per_game" ? "per_game" : "totals";
+  } catch {
+    return "totals";
+  }
+}
+
+function setMode(mode) {
+  try {
+    localStorage.setItem("ftna.standingsMode", mode);
+  } catch {
+    // private window: the choice just won't be remembered
+  }
+}
+
+export async function render(el, ctx) {
+  const { leagueId, league } = ctx;
+  const mode = getMode();
+  const perGame = mode === "per_game";
+  const data = await load(el, () => get(`/api/league/${leagueId}/standings${perGame ? "?per_game=true" : ""}`));
   if (!data) return;
   if (!data.teams.length) {
     el.replaceChildren(
@@ -15,6 +39,11 @@ export async function render(el, { leagueId, league }) {
     );
     return;
   }
+  const value = (c, v) => {
+    if (v == null) return "—";
+    if (PCT.has(c)) return v.toFixed(3).replace(/^0/, "");
+    return perGame ? v.toFixed(2) : Math.round(v).toLocaleString();
+  };
   const cats = data.categories;
   const columns = [
     { key: "Team" },
@@ -22,17 +51,23 @@ export async function render(el, { leagueId, league }) {
     ...(data.teams[0] && "GP" in data.teams[0] ? [{ key: "GP", fmt: "int", cls: "num" }] : []),
     ...cats.map((c) => ({
       key: c,
+      label: perGame && !PCT.has(c) ? `${c}/G` : c,
       cls: "num",
-      render: (r) => `${r[c] == null ? "" : FMT[c] ? r[c].toFixed(3).replace(/^0/, "") : Math.round(r[c]).toLocaleString()} (${r[`${c} pts`]})`,
+      render: (r) => `${value(c, r[c])} (${r[`${c} pts`]})`,
     })),
   ];
+  const toggle = h("div", { class: "segmented" },
+    [["totals", "Totals"], ["per_game", "Per game"]].map(([m, label]) =>
+      h("button", { class: m === mode ? "active" : "", onclick: () => { setMode(m); render(el, ctx); } }, label)));
   el.replaceChildren(
     h("div", { class: "view-head" },
-      h("h2", {}, "Standings"),
+      h("h2", {}, perGame ? "Standings per game" : "Standings"),
+      toggle,
       h("span", { class: "muted" }, `Read from Yahoo ${league.fetched_at ? new Date(league.fetched_at).toLocaleString() : "—"}`
         + (data.game_cap ? ` · game cap ${data.game_cap}` : ""))),
-    h("p", { class: "muted small" }, "Season totals with roto points per category in brackets" +
-      (data.points_source === "yahoo" ? " (Yahoo's own points)." : " (computed here; refresh from Yahoo to use Yahoo's points).")),
+    h("p", { class: "muted small" },
+      (perGame ? "Counting stats divided by games played (GP); FG% and FT% unchanged. Roto points in brackets"
+        : "Season totals with roto points per category in brackets") + (SOURCE_NOTE[data.points_source] || ".")),
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
   );
 }
