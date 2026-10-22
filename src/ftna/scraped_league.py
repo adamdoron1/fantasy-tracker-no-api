@@ -4,6 +4,7 @@ The tracker's planning and projection code takes a yahoo_fantasy_api League
 and calls a handful of its methods. ScrapedLeague answers the same calls from
 the data the extension saved, so that code runs unchanged.
 """
+import re
 from datetime import date, datetime
 
 import pandas as pd
@@ -84,10 +85,10 @@ class AllLeaguesPlayers:
 
 
 def _number(value) -> float:
-    try:
-        return float(str(value).replace(",", ""))
-    except ValueError:
-        return 0.0  # Yahoo shows "-" before any games are played
+    """A stat from Yahoo's page. Marks like the "*" in ".485*" and thousands
+    commas are dropped; "-" (no games yet) reads as 0."""
+    m = re.search(r"-?\d*\.?\d+", str(value).replace(",", ""))
+    return float(m[0]) if m else 0.0
 
 
 def _made_attempted(raw) -> tuple[float, float]:

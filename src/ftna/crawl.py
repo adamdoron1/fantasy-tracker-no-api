@@ -268,6 +268,7 @@ class Crawl:
         for team_id, name in parsed["teams"].items():
             teams.setdefault(team_id, {})["name"] = name
         league["team_stats"] = parsed["stats"]
+        league["team_points"] = parsed["points"]
         store.save_league(league)
 
     def _on_team(self, job: Job, html: str) -> None:

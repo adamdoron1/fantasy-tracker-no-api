@@ -163,15 +163,20 @@ def _is_rate(value: str) -> bool:
 def parse_standings(html: str, league_id: str) -> dict:
     """Team names and season stat totals from the standings page.
 
-    Returns {"teams": {team_id: name}, "stats": [{"team_id", "Team", <stat>: value}]}.
-    The stats table is the one whose FG% column holds rates (.471), which
-    tells it apart from the table of roto points per category.
+    Returns {"teams": {team_id: name}, "stats": [{"team_id", "Team", <stat>: value}],
+    "points": {team_id: {<category>: points, "Total": points}}}. The stats
+    table is the one whose FG% column holds rates (.471); the points table is
+    Yahoo's own roto points, with a Total column. Yahoo ranks percentages on
+    exact makes and attempts, so its points break ties the rounded rates can't.
     """
     soup = _soup(html)
     team_link = re.compile(rf"/nba/{league_id}/(\d+)$")
     teams: dict[str, str] = {}
     stats: list[dict] = []
+    points: dict[str, dict[str, float]] = {}
     for headers, rows in _tables(soup):
+        # Header text can carry an icon glyph ("Total \ue004").
+        headers = [re.sub(r"[^\x20-\x7e]", "", h).strip() for h in headers]
         table_rows = []
         for tr in rows:
             link = next((a for a in tr.find_all("a", href=True) if team_link.search(_path(a["href"])) and _text(a)), None)
@@ -180,6 +185,14 @@ def parse_standings(html: str, league_id: str) -> dict:
             team_id = team_link.search(_path(link["href"]))[1]
             teams.setdefault(team_id, _text(link))
             table_rows.append((team_id, _text(link), _row_values(headers, tr.find_all("td"))))
+        if not points and "Total" in headers and "PTS" in headers and "GP" not in headers:
+            for team_id, _, values in table_rows:
+                try:
+                    points[team_id] = {h: float(values[h]) for h in values if h in STAT_HEADERS or h == "Total"}
+                except ValueError:
+                    points = {}  # not a points table after all
+                    break
+            continue
         if stats or "PTS" not in headers or "FG%" not in headers:
             continue
         if not any(_is_rate(values.get("FG%", "")) for _, _, values in table_rows):
@@ -190,7 +203,7 @@ def parse_standings(html: str, league_id: str) -> dict:
                 if header in values:
                     row[column] = values[header]
             stats.append(row)
-    return {"teams": teams, "stats": stats}
+    return {"teams": teams, "stats": stats, "points": points}
 
 
 def parse_team_names(html: str, league_id: str) -> dict[str, str]:

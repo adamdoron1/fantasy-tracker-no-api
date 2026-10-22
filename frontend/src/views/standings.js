@@ -31,7 +31,8 @@ export async function render(el, { leagueId, league }) {
       h("h2", {}, "Standings"),
       h("span", { class: "muted" }, `Read from Yahoo ${league.fetched_at ? new Date(league.fetched_at).toLocaleString() : "—"}`
         + (data.game_cap ? ` · game cap ${data.game_cap}` : ""))),
-    h("p", { class: "muted small" }, "Season totals with roto points per category in brackets."),
+    h("p", { class: "muted small" }, "Season totals with roto points per category in brackets" +
+      (data.points_source === "yahoo" ? " (Yahoo's own points)." : " (computed here; refresh from Yahoo to use Yahoo's points).")),
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
   );
 }

@@ -71,12 +71,27 @@ def standings(league_id: str) -> dict:
                 "team_names": sorted(ld.rosters)}
     df = ld.team_stats_df.copy()
     cats = [c for c in STANDINGS_CATS if c in df.columns]
+    # Yahoo's own roto points when the standings page had them: they rank
+    # percentages on exact makes/attempts, which the rounded rates here can't.
+    data = store.load_league(league_id) or {}
+    yahoo_points = {r["Team"]: data.get("team_points", {}).get(r["team_id"])
+                    for r in data.get("team_stats", [])}
+    if cats and all(yahoo_points.get(t) for t in df["Team"]):
+        for cat in cats:
+            df[f"{cat} pts"] = [yahoo_points[t].get(cat) for t in df["Team"]]
+        df["Total"] = [yahoo_points[t].get("Total") for t in df["Team"]]
+        return {"teams": records(df.sort_values("Total", ascending=False)), "categories": cats,
+                "my_team": ld.my_team_name, "game_cap": ld.game_cap, "points_source": "yahoo"}
     for cat in cats:
-        df[f"{cat} pts"] = df[cat].rank(ascending=(cat == "TO"), method="average")
+        # Roto points: the best team in a category gets as many points as
+        # there are teams, the worst gets 1 (fewest turnovers is best); ties
+        # share the average, as on Yahoo.
+        df[f"{cat} pts"] = df[cat].rank(ascending=(cat != "TO"), method="average")
     if cats:
         df["Total"] = df[[f"{c} pts" for c in cats]].sum(axis=1)
         df = df.sort_values("Total", ascending=False)
-    return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap}
+    return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap,
+            "points_source": "computed"}
 
 
 def _load_league(league_id: str) -> dict | None:
