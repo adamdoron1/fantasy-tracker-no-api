@@ -512,6 +512,7 @@ def balance_plans(date: str | None) -> dict:
             continue
         entry["moves"] = result_plan["moves"]
         entry["benched"] = result_plan["benched"]
+        entry["idle_active"] = result_plan["idle_active"]
         entry["players"] = [
             {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status")}
             | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]]}

@@ -6,6 +6,15 @@ import { table } from "../table.js";
 
 // Kept across re-renders, which happen whenever a Yahoo run finishes.
 let chosenDate = null;
+let chosenLeague = null; // a league id, or "" for every roto league
+
+function savedLeague() {
+  try {
+    return localStorage.getItem("ftna.balanceLeague") ?? "";
+  } catch {
+    return "";
+  }
+}
 
 function today() {
   const d = new Date();
@@ -16,6 +25,7 @@ const pct = (v) => `${(100 * v).toFixed(1)}%`;
 
 export async function renderBalance(el) {
   chosenDate = chosenDate || today();
+  chosenLeague = chosenLeague ?? savedLeague();
   const status = h("div");
   const data = await load(el, () => get(`/api/balance?date=${chosenDate}`));
   if (!data) return;
@@ -29,7 +39,8 @@ export async function renderBalance(el) {
     startRefresh({ lineups });
   }
 
-  const leagues = data.leagues;
+  if (chosenLeague && !data.leagues.some((l) => l.league_id === chosenLeague)) chosenLeague = "";
+  const leagues = data.leagues.filter((l) => !chosenLeague || l.league_id === chosenLeague);
   const planned = leagues.filter((l) => l.read);
   const withMoves = planned.filter((l) => l.moves && Object.keys(l.moves).length);
 
@@ -49,17 +60,31 @@ export async function renderBalance(el) {
   }
 
   const dateInput = h("input", { type: "date", value: chosenDate, onchange: (e) => { chosenDate = e.target.value; renderBalance(el); } });
+  const leagueSelect = h("select", {
+    onchange: (e) => {
+      chosenLeague = e.target.value;
+      try {
+        localStorage.setItem("ftna.balanceLeague", chosenLeague);
+      } catch {
+        // private window: the choice just won't be remembered
+      }
+      renderBalance(el);
+    },
+  },
+  h("option", { value: "", selected: !chosenLeague }, "All roto leagues"),
+  data.leagues.map((l) => h("option", { value: l.league_id, selected: l.league_id === chosenLeague }, l.name)));
 
   el.replaceChildren(
     h("div", { class: "view-head" }, h("h2", {}, "Balance roto lineups"),
-      h("div", { class: "controls" }, dateInput,
+      h("div", { class: "controls" }, leagueSelect, dateInput,
         h("button", { class: "secondary", onclick: readAll }, planned.length ? "Re-read from Yahoo" : "Plan from Yahoo"),
         withMoves.length ? h("button", { onclick: applyAll }, `Apply to Yahoo (${withMoves.length} league${withMoves.length > 1 ? "s" : ""})`) : null)),
     h("p", { class: "muted small" },
       "Puts the players with a game in active slots, the higher total z first when slots run out, choosing slots so " +
       "Played ÷ Max stays even across positions. Locked and IL players stay put. Nothing is sent until you apply and confirm."),
     status,
-    ...(planned.length ? planned.map(leagueCard) : [message("Click “Plan from Yahoo” to read your roto teams for this date.")]),
+    ...(planned.length ? planned.map(leagueCard)
+      : [message(`Click “Plan from Yahoo” to read ${chosenLeague ? "this team" : "your roto teams"} for this date.`)]),
   );
 }
 
@@ -77,6 +102,9 @@ function leagueCard(l) {
       h("span", { class: "muted small" }, moveCount ? `${moveCount} move(s)` : "no changes needed")),
     l.warnings.length ? h("p", { class: "error small" }, l.warnings.join(" · ")) : null,
     l.benched && l.benched.length ? h("p", { class: "small" }, `Benched with a game (no slot left): ${l.benched.join(", ")}`) : null,
+    l.idle_active && l.idle_active.length
+      ? h("p", { class: "small" }, `No game but planned in an active slot: ${l.idle_active.join(", ")}`)
+      : null,
     result,
     l.slots ? table(slotRows, [
       { key: "slot", label: "Pos", render: (s) => (s.count > 1 ? `${s.slot} ×${s.count}` : s.slot) },

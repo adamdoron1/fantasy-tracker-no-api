@@ -7,7 +7,10 @@ problem with costs in strict priority order:
 2. When more players play than there are slots, the higher total z-scores play.
 3. Each game goes where it raises Played / Max least. Max already counts every
    slot of a position (C 164 with two C slots), so C takes twice PG's games.
-4. Otherwise keep players where they are.
+4. Players without a game (or out) go to the bench. BN takes any number of
+   players (Yahoo leaves active slots empty rather than overfill), so all of
+   them fit there.
+5. Otherwise keep players where they are.
 
 Locked players (game started) and IL players stay put. A position at its Max
 gets no more games, since Yahoo stops counting them.
@@ -20,6 +23,7 @@ INACTIVE = {"BN", "IL", "IL+", "NA"}
 
 _GAME = 1e6        # value of counting a game
 _Z = 1e4           # per unit of total z, for who plays when slots run out
+_BENCH = 1.0       # value of a player without a game sitting on BN
 _MOVE = 1e-3       # cost of moving a player for no gain
 _FORBIDDEN = 1e12  # slot not offered to this player
 
@@ -29,18 +33,21 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
 
     players: [{player_id, name, slot, options, locked, playing, out, z}], where
         options are the slots Yahoo offers him and playing means he has a game.
-    slot_counts: {slot: count} for every slot type, BN and IL included.
+    slot_counts: {slot: count} for every slot type. BN's count is ignored: the
+        bench holds whoever isn't in an active or IL slot.
     max_games: {slot: {"played", "max"}} from the Maximum Games table.
 
     Returns {"assign": {player_id: slot}, "moves": {player_id: slot} (changed
     only), "games": {slot: games added today}, "benched": [names of playing
-    players left without an active slot]}.
+    players left without an active slot], "idle_active": [names of players
+    without a game left in an active slot; expected to stay empty]}.
     """
     fixed = [p for p in players if p["locked"] or p["slot"] in ("IL", "IL+", "NA")]
     free = [p for p in players if p not in fixed]
 
     # Slot instances still open after the fixed players take theirs.
     open_counts = dict(slot_counts)
+    open_counts["BN"] = len(players)  # room on the bench for everyone
     played = {s: m["played"] for s, m in max_games.items()}
     for p in fixed:
         if open_counts.get(p["slot"], 0) > 0:
@@ -64,6 +71,8 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
                     c = -_GAME - _Z * p["z"] + (played.get(s, 0) + k + 1) / m["max"]
                 else:
                     c = 0.0  # position full (or unknown): the game wouldn't count
+            elif s == "BN" and not plays:
+                c = -_BENCH
             else:
                 c = 0.0
             if s != p["slot"]:
@@ -87,5 +96,7 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
     for p in fixed:
         if p["slot"] in ACTIVE and p["playing"] and not p["out"]:
             games[p["slot"]] = games.get(p["slot"], 0) + 1
+    idle_active = [p["name"] for p in players
+                   if not (p["playing"] and not p["out"]) and assign[p["player_id"]] in ACTIVE]
     moves = {pid: s for pid, s in assign.items() if s != next(p["slot"] for p in players if p["player_id"] == pid)}
-    return {"assign": assign, "moves": moves, "games": games, "benched": benched}
+    return {"assign": assign, "moves": moves, "games": games, "benched": benched, "idle_active": idle_active}

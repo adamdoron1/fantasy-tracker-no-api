@@ -63,7 +63,8 @@ sent until you confirm.
   slots so that Played ÷ Max (Yahoo's Maximum Games table) stays even across
   positions. When more players have a game than there are slots, the higher
   total z plays; players missing from the stats rank last. Locked and IL
-  players stay put. **Apply to Yahoo** sends one form per league and checks
+  players stay put; everyone without a game goes to BN. Choose one league or
+  all roto leagues. **Apply to Yahoo** sends one form per league and checks
   Yahoo's reply; a league that fails doesn't stop the others.
 - **Edit lineup**: change single players by hand.
 
