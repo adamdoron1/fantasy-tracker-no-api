@@ -80,6 +80,7 @@ input.narrow { width: 70px; }
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
+  padding-top: max(12px, env(safe-area-inset-top)); /* clear of the notch on the home-screen app */
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
@@ -102,7 +103,7 @@ input.narrow { width: 70px; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); white-space: nowrap; }
 .tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
 
-main { padding: 8px 16px 40px; max-width: 1400px; }
+main { padding: 8px 16px max(40px, env(safe-area-inset-bottom)); max-width: 1400px; }
 
 .view-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
 h2 { font-size: 18px; margin: 12px 0 4px; }

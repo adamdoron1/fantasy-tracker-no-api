@@ -21,3 +21,6 @@ SCHEDULE_SEASON_YEAR = int(os.environ.get("FTNA_SCHEDULE_YEAR", "2027"))
 
 YAHOO_BASE = "https://basketball.fantasysports.yahoo.com"
 PORT = int(os.environ.get("FTNA_PORT", "8300"))
+# 0.0.0.0 makes the app reachable from a phone on the same network; there is
+# no login, so anyone on that network can use it. 127.0.0.1 keeps it local.
+HOST = os.environ.get("FTNA_HOST", "0.0.0.0")

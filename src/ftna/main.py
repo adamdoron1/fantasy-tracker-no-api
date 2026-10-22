@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ftna import services, stats_source, store
-from ftna.config import PORT, ROOT
+from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
 
 log = logging.getLogger("ftna")
@@ -218,7 +218,7 @@ if dist.exists():
 
 
 def run():
-    uvicorn.run("ftna.main:app", host="127.0.0.1", port=PORT)
+    uvicorn.run("ftna.main:app", host=HOST, port=PORT)
 
 
 if __name__ == "__main__":

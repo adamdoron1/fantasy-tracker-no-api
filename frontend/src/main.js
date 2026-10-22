@@ -25,6 +25,10 @@ const VIEWS = [
 ];
 
 const $ = (id) => document.getElementById(id);
+// The extension only runs in Chrome on the Mac, where the page is opened at localhost.
+const onThisMac = ["localhost", "127.0.0.1"].includes(location.hostname);
+// Yahoo refreshes need the extension, so their buttons only show on the Mac.
+if (!onThisMac) document.querySelector(".refresh").hidden = true;
 const state = {
   leagues: [],
   leagueId: localStorage.getItem("ftna.league"),
@@ -104,7 +108,9 @@ $("league").onchange = (e) => {
 
 function refresh(leagues) {
   if (!state.hasExtension) {
-    notice("The Chrome extension isn't answering. Load the extension/ folder at chrome://extensions, then reload this page.", "error");
+    notice(onThisMac
+      ? "The Chrome extension isn't answering. Load the extension/ folder at chrome://extensions, then reload this page."
+      : "Refreshing from Yahoo runs in Chrome on your Mac (open the app there at localhost).", "error");
     return;
   }
   $("refresh-all").disabled = $("refresh-league").disabled = true;
@@ -143,5 +149,7 @@ await loadLeagues();
 render();
 state.hasExtension = await detectExtension();
 if (!state.hasExtension) {
-  notice("Chrome extension not detected. Load the extension/ folder at chrome://extensions to refresh from Yahoo.");
+  notice(onThisMac
+    ? "Chrome extension not detected. Load the extension/ folder at chrome://extensions to refresh from Yahoo."
+    : "Refreshing from Yahoo and changing lineups run in Chrome on your Mac; here you can view and plan.");
 }

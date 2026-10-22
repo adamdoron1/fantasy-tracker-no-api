@@ -36,12 +36,23 @@ Load the extension once: `chrome://extensions` → **Developer mode** →
 ## Run
 
 ```bash
-uv run ftna                     # backend on http://localhost:8300
-cd frontend && npm run dev      # app on http://localhost:5173
+uv run ftna-start               # backend + app; prints the address for your phone
 ```
 
-Or `npm run build` in `frontend/` once, then use the backend alone at
-http://localhost:8300.
+The app is at http://localhost:5300 on this Mac. The backend restarts itself
+when the code changes. `uv run ftna-start --local-only` keeps it off the network.
+
+**On your iPhone** (same Wi-Fi): open the "On your phone" address it prints,
+e.g. `http://192.168.1.9:5300`, in Safari, then Share → **Add to Home Screen**.
+It opens full screen like an app. macOS may ask once to allow incoming
+connections; allow it. There is no login, so anyone on that Wi-Fi can open the
+app: fine at home, worth knowing on a shared network. Refreshing from Yahoo and
+changing lineups need the Chrome extension, so they only run in Chrome on the
+Mac; the phone views and plans.
+
+The pieces can also run separately: `uv run ftna` (backend on port 8300) and
+`npm run dev` in `frontend/`, or `npm run build` once and use the backend alone
+at http://localhost:8300.
 
 The first time:
 
@@ -99,6 +110,8 @@ Environment variables, defaults in `src/ftna/config.py`:
 | `FTNA_SCHEDULE_YEAR` | `2027` (ESPN's name for 2026-27) |
 | `FTNA_DB_PATH` | `data/nba_boxscores_2026_27.duckdb` |
 | `FTNA_PORT` | `8300`. If you change it, also change `API` in `extension/background.js`. |
+| `FTNA_APP_PORT` | `5300`, the app's port with `ftna-start` |
+| `FTNA_HOST` | `0.0.0.0` (reachable from your phone); `127.0.0.1` keeps it on this Mac |
 
 ## Known gaps
 

@@ -3,8 +3,10 @@
 Fantasy basketball tracker that reads Yahoo league pages through a Chrome
 extension (the Yahoo API is closed). See README.md for the flow.
 
-- Python: `uv sync`, run with `uv run ftna` (FastAPI, port 8300). Package in `src/ftna/`.
-- Frontend: vanilla JS Vite app in `frontend/` (`npm run dev`, proxies `/api` to 8300).
+- Python: `uv sync`; `uv run ftna-start` runs backend (port 8300, auto-reload) + Vite (port 5300),
+  both on the LAN for the phone; `uv run ftna` is the backend alone. Package in `src/ftna/`.
+- Frontend: vanilla JS Vite app in `frontend/` (`npm run dev`, proxies `/api` to FTNA_PORT).
+  `public/` holds the home-screen manifest and icons.
 - Extension: `extension/` (MV3). The worker fetches Yahoo pages; the backend decides which (`crawl.py`).
 - Stats logic lives in `src/ftna/tracker/`, copied from fantasy-basketball-tracker and
   DraftUtils (`price_manager.py`); the repo depends on neither. `scraped_league.py`
