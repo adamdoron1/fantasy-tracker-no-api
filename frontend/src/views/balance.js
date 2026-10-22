@@ -7,6 +7,7 @@ import { table } from "../table.js";
 // Kept across re-renders, which happen whenever a Yahoo run finishes.
 let chosenDate = null;
 let chosenLeague = null; // a league id, or "" for every roto league
+const notes = {}; // league id -> {text, kind}: outcome of the last do-not-roster change
 
 function savedLeague() {
   try {
@@ -91,10 +92,25 @@ export async function renderBalance(el) {
 const INACTIVE = ["BN", "IL", "IL+", "NA"];
 
 function leagueCard(l, redraw) {
-  async function setDoNotRoster(p, on) {
-    await post(`/api/league/${l.league_id}/do-not-roster`, { player_id: p.player_id, name: p.name, on });
-    redraw(); // re-plans from the last read; Yahoo isn't contacted
+  // Saves at once and re-plans from the last read; Yahoo isn't contacted.
+  async function setDoNotRoster(p, on, box) {
+    try {
+      await post(`/api/league/${l.league_id}/do-not-roster`, { player_id: p.player_id, name: p.name, on });
+    } catch (e) {
+      box.checked = !on;
+      notes[l.league_id] = { text: `Couldn't save the do-not-roster change for ${p.name}: ${e.message}. ` +
+        "If the backend was started before this feature, restart it.", kind: "error" };
+      redraw();
+      return;
+    }
+    notes[l.league_id] = {
+      text: on ? `Saved: ${p.name} now stays on BN in this league. Plan updated.`
+        : `Saved: ${p.name} is back in the plan. Plan updated.`,
+      kind: "ok-text",
+    };
+    redraw();
   }
+  const note = notes[l.league_id];
   const stuck = (l.players || []).filter((p) => p.dnr && !INACTIVE.includes(p.planned));
   const result = l.result && l.result.state !== "read"
     ? h("p", { class: l.result.state === "failed" ? "error" : "ok-text" }, l.result.message) : null;
@@ -108,6 +124,7 @@ function leagueCard(l, redraw) {
     h("div", { class: "view-head" }, h("h3", {}, `${l.name} · ${l.team_name || ""}`),
       h("span", { class: "muted small" }, moveCount ? `${moveCount} move(s)` : "no changes needed")),
     l.warnings.length ? h("p", { class: "error small" }, l.warnings.join(" · ")) : null,
+    note ? h("p", { class: `${note.kind} small` }, note.text) : null,
     l.benched && l.benched.length ? h("p", { class: "small" }, `Benched with a game (no slot left): ${l.benched.join(", ")}`) : null,
     stuck.length
       ? h("p", { class: "error small" }, `Do not roster, but locked in an active slot: ${stuck.map((p) => `${p.name} (${p.planned})`).join(", ")}`)
@@ -128,7 +145,7 @@ function leagueCard(l, redraw) {
       {
         key: "dnr", label: "Do not roster",
         render: (p) => h("input", { type: "checkbox", checked: p.dnr, title: "Always keep him on BN in this league",
-          onchange: (e) => setDoNotRoster(p, e.target.checked) }),
+          onchange: (e) => setDoNotRoster(p, e.target.checked, e.target) }),
       },
       { key: "name", label: "Player", render: (p) => (p.dnr ? `${p.name} (do not roster)` : p.name) },
       { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
