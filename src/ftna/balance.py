@@ -12,8 +12,9 @@ problem with costs in strict priority order:
    them fit there.
 5. Otherwise keep players where they are.
 
-Locked players (game started) and IL players stay put. A position at its Max
-gets no more games, since Yahoo stops counting them.
+Locked players (game started) and IL players stay put. A player marked "do
+not roster" goes to BN whether he plays or not. A position at its Max gets no
+more games, since Yahoo stops counting them.
 """
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -31,8 +32,9 @@ _FORBIDDEN = 1e12  # slot not offered to this player
 def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, dict[str, int]]) -> dict:
     """Plan a lineup.
 
-    players: [{player_id, name, slot, options, locked, playing, out, z}], where
-        options are the slots Yahoo offers him and playing means he has a game.
+    players: [{player_id, name, slot, options, locked, playing, out, z, dnr?}],
+        where options are the slots Yahoo offers him, playing means he has a
+        game, and dnr marks a player never to put in an active slot.
     slot_counts: {slot: count} for every slot type. BN's count is ignored: the
         bench holds whoever isn't in an active or IL slot.
     max_games: {slot: {"played", "max"}} from the Maximum Games table.
@@ -43,7 +45,9 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
     without a game left in an active slot; expected to stay empty]}.
     """
     fixed = [p for p in players if p["locked"] or p["slot"] in ("IL", "IL+", "NA")]
-    free = [p for p in players if p not in fixed]
+    # A do-not-roster player can only go to BN, and his game doesn't count.
+    free = [p if not p.get("dnr") else {**p, "options": ["BN"], "playing": False}
+            for p in players if p not in fixed]
 
     # Slot instances still open after the fixed players take theirs.
     open_counts = dict(slot_counts)
@@ -88,6 +92,8 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
     for i, j in zip(rows, cols):
         p, slot = free[i], instances[j][0]
         assign[p["player_id"]] = slot
+        if p.get("dnr"):
+            continue
         if p["playing"] and not p["out"]:
             if cost[i, j] < -_GAME / 2:
                 games[slot] = games.get(slot, 0) + 1
@@ -97,6 +103,6 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
         if p["slot"] in ACTIVE and p["playing"] and not p["out"]:
             games[p["slot"]] = games.get(p["slot"], 0) + 1
     idle_active = [p["name"] for p in players
-                   if not (p["playing"] and not p["out"]) and assign[p["player_id"]] in ACTIVE]
+                   if not p.get("dnr") and not (p["playing"] and not p["out"]) and assign[p["player_id"]] in ACTIVE]
     moves = {pid: s for pid, s in assign.items() if s != next(p["slot"] for p in players if p["player_id"] == pid)}
     return {"assign": assign, "moves": moves, "games": games, "benched": benched, "idle_active": idle_active}

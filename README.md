@@ -66,6 +66,9 @@ sent until you confirm.
   players stay put; everyone without a game goes to BN. Choose one league or
   all roto leagues. **Apply to Yahoo** sends one form per league and checks
   Yahoo's reply; a league that fails doesn't stop the others.
+- **Do not roster**: tick a player in the preview to keep him on BN in that
+  league whether he plays or not (unless he's locked or on IL). The lists are
+  saved per league in `data/do_not_roster.json`.
 - **Edit lineup**: change single players by hand.
 
 ## Where things live

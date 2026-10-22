@@ -1,5 +1,5 @@
 // Balancing today's (or any day's) lineups across all roto leagues.
-import { get } from "../api.js";
+import { get, post } from "../api.js";
 import { detectExtension, startRefresh } from "../extension.js";
 import { h, load, message } from "../dom.js";
 import { table } from "../table.js";
@@ -83,12 +83,19 @@ export async function renderBalance(el) {
       "Puts the players with a game in active slots, the higher total z first when slots run out, choosing slots so " +
       "Played ÷ Max stays even across positions. Locked and IL players stay put. Nothing is sent until you apply and confirm."),
     status,
-    ...(planned.length ? planned.map(leagueCard)
+    ...(planned.length ? planned.map((l) => leagueCard(l, () => renderBalance(el)))
       : [message(`Click “Plan from Yahoo” to read ${chosenLeague ? "this team" : "your roto teams"} for this date.`)]),
   );
 }
 
-function leagueCard(l) {
+const INACTIVE = ["BN", "IL", "IL+", "NA"];
+
+function leagueCard(l, redraw) {
+  async function setDoNotRoster(p, on) {
+    await post(`/api/league/${l.league_id}/do-not-roster`, { player_id: p.player_id, name: p.name, on });
+    redraw(); // re-plans from the last read; Yahoo isn't contacted
+  }
+  const stuck = (l.players || []).filter((p) => p.dnr && !INACTIVE.includes(p.planned));
   const result = l.result && l.result.state !== "read"
     ? h("p", { class: l.result.state === "failed" ? "error" : "ok-text" }, l.result.message) : null;
   const moveCount = Object.keys(l.moves || {}).length;
@@ -102,6 +109,9 @@ function leagueCard(l) {
       h("span", { class: "muted small" }, moveCount ? `${moveCount} move(s)` : "no changes needed")),
     l.warnings.length ? h("p", { class: "error small" }, l.warnings.join(" · ")) : null,
     l.benched && l.benched.length ? h("p", { class: "small" }, `Benched with a game (no slot left): ${l.benched.join(", ")}`) : null,
+    stuck.length
+      ? h("p", { class: "error small" }, `Do not roster, but locked in an active slot: ${stuck.map((p) => `${p.name} (${p.planned})`).join(", ")}`)
+      : null,
     l.idle_active && l.idle_active.length
       ? h("p", { class: "small" }, `No game but planned in an active slot: ${l.idle_active.join(", ")}`)
       : null,
@@ -115,7 +125,12 @@ function leagueCard(l) {
       { key: "after", label: "After today", fmt: pct, cls: "num strong" },
     ]) : null,
     l.players ? table(l.players, [
-      { key: "name", label: "Player" },
+      {
+        key: "dnr", label: "Do not roster",
+        render: (p) => h("input", { type: "checkbox", checked: p.dnr, title: "Always keep him on BN in this league",
+          onchange: (e) => setDoNotRoster(p, e.target.checked) }),
+      },
+      { key: "name", label: "Player", render: (p) => (p.dnr ? `${p.name} (do not roster)` : p.name) },
       { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
       { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },

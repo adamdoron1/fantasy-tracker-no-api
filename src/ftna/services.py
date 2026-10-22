@@ -472,6 +472,7 @@ def balance_plans(date: str | None) -> dict:
     # A player missing from the stats ranks below everyone in them: not being
     # in the projection pool means he isn't expected to be among its best.
     z_unknown = min(z.values()) - 1 if z else 0.0
+    do_not_roster = store.load_do_not_roster()
     leagues_out = []
     for lg in store.list_leagues():
         if "head" in lg.get("scoring_type", "").lower():
@@ -502,6 +503,7 @@ def balance_plans(date: str | None) -> dict:
                 "out": p["status"] in _OUT_STATUSES,
                 "z": z_unknown if known is None else known,
                 "has_stats": known is not None,
+                "dnr": p["player_id"] in do_not_roster.get(lg["league_id"], {}),
             })
         if not teams_playing and not any(p["opponent"] for p in players):
             entry["warnings"].append("No games found for this date in Yahoo's page or the NBA schedule")
@@ -513,8 +515,9 @@ def balance_plans(date: str | None) -> dict:
         entry["moves"] = result_plan["moves"]
         entry["benched"] = result_plan["benched"]
         entry["idle_active"] = result_plan["idle_active"]
+        entry["do_not_roster"] = do_not_roster.get(lg["league_id"], {})
         entry["players"] = [
-            {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status")}
+            {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr")}
             | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]]}
             for p in players
         ]

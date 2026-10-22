@@ -1,6 +1,7 @@
 """Scraped league data on disk, under data/.
 
 leagues/<league_id>.json   settings, teams, rosters and stat totals
+do_not_roster.json         per league, players the lineup planner always benches
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
 raw/                       the last copy of each downloaded page, for fixing parsers
 """
@@ -52,3 +53,27 @@ def save_lineup(league_id: str, team_id: str, date: str, players: list[dict]) ->
 def save_raw(name: str, html: str) -> None:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     (RAW_DIR / f"{name}.html").write_text(html)
+
+
+DO_NOT_ROSTER_PATH = DATA_DIR / "do_not_roster.json"
+
+
+def load_do_not_roster() -> dict[str, dict[str, str]]:
+    """{league_id: {player_id: name}} of players never to put in an active slot."""
+    if not DO_NOT_ROSTER_PATH.exists():
+        return {}
+    return json.loads(DO_NOT_ROSTER_PATH.read_text())
+
+
+def set_do_not_roster(league_id: str, player_id: str, name: str, on: bool) -> dict[str, str]:
+    """Add or remove one player; returns the league's list."""
+    lists = load_do_not_roster()
+    league = lists.setdefault(league_id, {})
+    if on:
+        league[player_id] = name
+    else:
+        league.pop(player_id, None)
+    if not league:
+        del lists[league_id]
+    _write_json(DO_NOT_ROSTER_PATH, lists)
+    return league

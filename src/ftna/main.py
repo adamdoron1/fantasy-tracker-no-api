@@ -158,6 +158,22 @@ def get_balance(date: str | None = None):
     return services.balance_plans(date)
 
 
+class DoNotRosterBody(BaseModel):
+    player_id: str
+    name: str
+    on: bool
+
+
+@app.get("/api/league/{league_id}/do-not-roster")
+def get_do_not_roster(league_id: str):
+    return store.load_do_not_roster().get(league_id, {})
+
+
+@app.post("/api/league/{league_id}/do-not-roster")
+def post_do_not_roster(league_id: str, body: DoNotRosterBody):
+    return store.set_do_not_roster(league_id, body.player_id, body.name, body.on)
+
+
 @app.get("/api/league/{league_id}/schedule")
 def get_schedule(league_id: str):
     return services.schedule(league_id)
