@@ -58,13 +58,14 @@ which source is in use. Once the first box scores are loaded, it switches to the
 The **Lineup** tab changes lineups on Yahoo through the extension; nothing is
 sent until you confirm.
 
-- **Balance roto lineups**: pick a date, **Plan from Yahoo** reads your team in
-  every roto league, and the planner puts the players with a game in active
+- **Set lineups**: pick a league (or all) and a date; **Plan from Yahoo** reads
+  your team, and in a roto league the planner puts the players with a game in active
   slots so that Played ÷ Max (Yahoo's Maximum Games table) stays even across
   positions. When more players have a game than there are slots, the higher
   total z plays; players missing from the stats rank last. Locked and IL
-  players stay put; everyone without a game goes to BN. Choose one league or
-  all roto leagues. **Apply to Yahoo** sends one form per league and checks
+  players stay put; everyone without a game goes to BN. A head-to-head league
+  has no game limits, so there it just fills the active slots with players who
+  have a game. **Apply to Yahoo** sends one form per league and checks
   Yahoo's reply; a league that fails doesn't stop the others.
 - **Do not roster**: tick a player in the preview to keep him on BN in that
   league whether he plays or not (unless he's locked or on IL). The lists are

@@ -1,4 +1,5 @@
-// Balancing today's (or any day's) lineups across all roto leagues.
+// Setting a day's lineups: balanced across positions in roto leagues, just
+// filled with players who have a game in head-to-head ones.
 import { get, post } from "../api.js";
 import { detectExtension, startRefresh } from "../extension.js";
 import { h, load, message } from "../dom.js";
@@ -6,7 +7,7 @@ import { table } from "../table.js";
 
 // Kept across re-renders, which happen whenever a Yahoo run finishes.
 let chosenDate = null;
-let chosenLeague = null; // a league id, or "" for every roto league
+let chosenLeague = null; // a league id, or "" for every league
 const notes = {}; // league id -> {text, kind}: outcome of the last do-not-roster change
 
 function savedLeague() {
@@ -72,20 +73,22 @@ export async function renderBalance(el) {
       renderBalance(el);
     },
   },
-  h("option", { value: "", selected: !chosenLeague }, "All roto leagues"),
-  data.leagues.map((l) => h("option", { value: l.league_id, selected: l.league_id === chosenLeague }, l.name)));
+  h("option", { value: "", selected: !chosenLeague }, "All leagues"),
+  data.leagues.map((l) => h("option", { value: l.league_id, selected: l.league_id === chosenLeague },
+    l.h2h ? `${l.name} (H2H)` : l.name)));
 
   el.replaceChildren(
-    h("div", { class: "view-head" }, h("h2", {}, "Balance roto lineups"),
+    h("div", { class: "view-head" }, h("h2", {}, "Set lineups"),
       h("div", { class: "controls" }, leagueSelect, dateInput,
         h("button", { class: "secondary", onclick: readAll }, planned.length ? "Re-read from Yahoo" : "Plan from Yahoo"),
         withMoves.length ? h("button", { onclick: applyAll }, `Apply to Yahoo (${withMoves.length} league${withMoves.length > 1 ? "s" : ""})`) : null)),
     h("p", { class: "muted small" },
-      "Puts the players with a game in active slots, the higher total z first when slots run out, choosing slots so " +
-      "Played ÷ Max stays even across positions. Locked and IL players stay put. Nothing is sent until you apply and confirm."),
+      "Puts the players with a game in active slots, the higher total z first when slots run out; everyone else goes to BN. " +
+      "In roto leagues it chooses slots so Played ÷ Max stays even across positions; head-to-head has nothing to balance. " +
+      "Locked and IL players stay put. Nothing is sent until you apply and confirm."),
     status,
     ...(planned.length ? planned.map((l) => leagueCard(l, () => renderBalance(el)))
-      : [message(`Click “Plan from Yahoo” to read ${chosenLeague ? "this team" : "your roto teams"} for this date.`)]),
+      : [message(`Click “Plan from Yahoo” to read ${chosenLeague ? "this team" : "your teams"} for this date.`)]),
   );
 }
 
@@ -121,7 +124,7 @@ function leagueCard(l, redraw) {
     after: s.max ? (s.played + s.today) / s.max : 0,
   }));
   return h("div", { class: "card" },
-    h("div", { class: "view-head" }, h("h3", {}, `${l.name} · ${l.team_name || ""}`),
+    h("div", { class: "view-head" }, h("h3", {}, `${l.name}${l.h2h ? " (H2H)" : ""} · ${l.team_name || ""}`),
       h("span", { class: "muted small" }, moveCount ? `${moveCount} move(s)` : "no changes needed")),
     l.warnings.length ? h("p", { class: "error small" }, l.warnings.join(" · ")) : null,
     note ? h("p", { class: `${note.kind} small` }, note.text) : null,
@@ -133,7 +136,11 @@ function leagueCard(l, redraw) {
       ? h("p", { class: "small" }, `No game but planned in an active slot: ${l.idle_active.join(", ")}`)
       : null,
     result,
-    l.slots ? table(slotRows, [
+    l.slots && l.h2h ? table(slotRows, [
+      { key: "slot", label: "Pos", render: (s) => (s.count > 1 ? `${s.slot} ×${s.count}` : s.slot) },
+      { key: "today", label: "Players with a game", cls: "num", render: (s) => `${s.today} / ${s.count}` },
+    ]) : null,
+    l.slots && !l.h2h ? table(slotRows, [
       { key: "slot", label: "Pos", render: (s) => (s.count > 1 ? `${s.slot} ×${s.count}` : s.slot) },
       { key: "played", label: "Played", fmt: "int", cls: "num" },
       { key: "max", label: "Max", fmt: "int", cls: "num" },

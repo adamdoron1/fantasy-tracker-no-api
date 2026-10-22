@@ -459,7 +459,8 @@ def _teams_playing(date: str) -> set[str]:
 
 
 def balance_plans(date: str | None) -> dict:
-    """A balanced lineup for my team in every roto league read for the date.
+    """A lineup for my team in every league read for the date: balanced in roto
+    leagues, just filled with players who have a game in head-to-head ones.
 
     A player counts as playing if Yahoo's Opp column shows a game or the NBA
     schedule has one for his team; he counts as out with a Yahoo status of
@@ -475,21 +476,20 @@ def balance_plans(date: str | None) -> dict:
     do_not_roster = store.load_do_not_roster()
     leagues_out = []
     for lg in store.list_leagues():
-        if "head" in lg.get("scoring_type", "").lower():
-            continue
+        h2h = "head" in lg.get("scoring_type", "").lower()
         team_id = lg.get("my_team_id")
         read = crawl.day_reads.get((lg["league_id"], team_id, date))
         result = crawl.lineup_results.get(lg["league_id"])
         entry = {"league_id": lg["league_id"], "name": lg.get("name"), "team_id": team_id,
                  "team_name": lg.get("teams", {}).get(team_id, {}).get("name"), "date": date,
-                 "read": read is not None, "warnings": [], "result": result}
+                 "read": read is not None, "warnings": [], "result": result, "h2h": h2h}
         leagues_out.append(entry)
         if read is None:
             continue
         settings = lg.get("settings", {})
         slot_counts = dict(settings.get("roster_positions", {}))
-        max_games = read["max_games"]
-        if not max_games:
+        max_games = None if h2h else read["max_games"]
+        if not h2h and not max_games:
             per_slot = settings.get("max_games_played") or 82
             max_games = {s: {"played": 0, "max": n * per_slot} for s, n in slot_counts.items() if s in balance.ACTIVE}
             entry["warnings"].append("Maximum Games table not found; assuming no games used yet")
@@ -521,9 +521,15 @@ def balance_plans(date: str | None) -> dict:
             | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]]}
             for p in players
         ]
-        entry["slots"] = [
-            {"slot": s, "count": slot_counts.get(s, 0), "played": m["played"], "max": m["max"],
-             "today": result_plan["games"].get(s, 0)}
-            for s, m in max_games.items()
-        ]
+        if h2h:
+            entry["slots"] = [
+                {"slot": s, "count": n, "played": None, "max": None, "today": result_plan["games"].get(s, 0)}
+                for s, n in slot_counts.items() if s in balance.ACTIVE
+            ]
+        else:
+            entry["slots"] = [
+                {"slot": s, "count": slot_counts.get(s, 0), "played": m["played"], "max": m["max"],
+                 "today": result_plan["games"].get(s, 0)}
+                for s, m in max_games.items()
+            ]
     return {"date": date, "leagues": leagues_out}

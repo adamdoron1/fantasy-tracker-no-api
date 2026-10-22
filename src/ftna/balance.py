@@ -1,5 +1,8 @@
 """Planning one day's lineup so games are spread evenly across positions.
 
+A head-to-head league has no game limits, so there it only fills the active
+slots with players who have a game (max_games=None skips step 3).
+
 Every player goes into one slot (Yahoo requires it), solved as an assignment
 problem with costs in strict priority order:
 
@@ -29,7 +32,7 @@ _MOVE = 1e-3       # cost of moving a player for no gain
 _FORBIDDEN = 1e12  # slot not offered to this player
 
 
-def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, dict[str, int]]) -> dict:
+def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, dict[str, int]] | None) -> dict:
     """Plan a lineup.
 
     players: [{player_id, name, slot, options, locked, playing, out, z, dnr?}],
@@ -37,7 +40,8 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
         game, and dnr marks a player never to put in an active slot.
     slot_counts: {slot: count} for every slot type. BN's count is ignored: the
         bench holds whoever isn't in an active or IL slot.
-    max_games: {slot: {"played", "max"}} from the Maximum Games table.
+    max_games: {slot: {"played", "max"}} from the Maximum Games table, or None
+        in a league without game limits (head-to-head): no balancing then.
 
     Returns {"assign": {player_id: slot}, "moves": {player_id: slot} (changed
     only), "games": {slot: games added today}, "benched": [names of playing
@@ -52,7 +56,7 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
     # Slot instances still open after the fixed players take theirs.
     open_counts = dict(slot_counts)
     open_counts["BN"] = len(players)  # room on the bench for everyone
-    played = {s: m["played"] for s, m in max_games.items()}
+    played = {s: m["played"] for s, m in (max_games or {}).items()}
     for p in fixed:
         if open_counts.get(p["slot"], 0) > 0:
             open_counts[p["slot"]] -= 1
@@ -69,8 +73,10 @@ def plan(players: list[dict], slot_counts: dict[str, int], max_games: dict[str, 
             if s not in p["options"]:
                 c = _FORBIDDEN
             elif s in ACTIVE and plays:
-                m = max_games.get(s)
-                if m and played.get(s, 0) + k < m["max"]:
+                m = max_games.get(s) if max_games is not None else None
+                if max_games is None:
+                    c = -_GAME - _Z * p["z"]  # any active slot counts the game equally
+                elif m and played.get(s, 0) + k < m["max"]:
                     # The k-th extra game in s today, valued at the ratio it brings s to.
                     c = -_GAME - _Z * p["z"] + (played.get(s, 0) + k + 1) / m["max"]
                 else:
