@@ -23,7 +23,7 @@ ET = ZoneInfo("America/New_York")
 class Job:
     id: int
     url: str
-    kind: str  # home | settings | standings | team | lineup | lineup_read | lineup_submit | lineup_verify
+    kind: str  # home | settings | standings | team | lineup | matchup | lineup_read | lineup_submit | lineup_verify
     league_id: str = ""
     team_id: str = ""
     date: str = ""
@@ -155,6 +155,8 @@ class Crawl:
             self._on_team(job, html)
         elif job.kind == "lineup":
             store.save_lineup(job.league_id, job.team_id, job.date, yp.parse_roster(html))
+        elif job.kind == "matchup":
+            self._on_matchup(job, html)
         elif job.kind == "lineup_read":
             self._on_lineup_read(job, html)
         elif job.kind in ("lineup_submit", "lineup_verify"):
@@ -212,6 +214,19 @@ class Crawl:
             moved = ", ".join(f"{slots[pid][0]} → {slot}" for pid, slot in job.moves.items())
             self._lineup_result(job, "changed", f"lineup changed for {form['date']}: {moved}")
 
+    def _on_matchup(self, job: Job, html: str) -> None:
+        league = store.load_league(job.league_id)
+        matchup = league.get("matchup", {})
+        parsed = yp.parse_matchup(html, job.league_id, matchup.get("team_ids", []), int(SEASON_START[:4]))
+        matchup["dates"] = parsed["dates"]
+        matchup["stats"] = parsed["stats"]
+        if not parsed["dates"]:
+            league["warnings"].append("Matchup page: the week's dates weren't found")
+        if len(parsed["stats"]) < 2:
+            league["warnings"].append("Matchup page: the two teams' stats weren't found")
+        league["matchup"] = matchup
+        store.save_league(league)
+
     def _on_home(self, html: str) -> None:
         found = yp.parse_home(html)
         if not found:
@@ -238,12 +253,17 @@ class Crawl:
         if settings.get("name"):
             league["name"] = settings["name"]
         league["scoring_type"] = settings.get("scoring_type", "")
-        for key in ("max_games_played", "roster_positions"):
+        h2h = "head" in league["scoring_type"].lower()
+        for key in ("roster_positions",) if h2h else ("max_games_played", "roster_positions"):
             if key not in settings:
                 league["warnings"].append(f"Settings page: '{key}' not found")
         store.save_league(league)
-        if "head" in league["scoring_type"].lower():
-            return  # projections and planning assume roto, like the tracker
+        if h2h:
+            # Only this week's matchup is needed: my team page links to it,
+            # and _on_team then queues the matchup and the opponent's page.
+            self._add(yp.team_url(job.league_id, league["my_team_id"]), "team",
+                      league_id=job.league_id, team_id=league["my_team_id"])
+            return
         # Yahoo numbers a league's teams 1..N, so the team pages can be
         # fetched without first reading the standings.
         num_teams = settings.get("num_teams")
@@ -279,11 +299,26 @@ class Crawl:
         for team_id, name in yp.parse_team_names(html, job.league_id).items():
             league["teams"].setdefault(team_id, {}).setdefault("name", name)
         team = league["teams"].setdefault(job.team_id, {})
+        if own_name := yp.parse_team_page_name(html, league.get("name", "")):
+            team["name"] = own_name
         team.setdefault("name", f"Team {job.team_id}")
         team["roster"] = roster
+        h2h = "head" in league.get("scoring_type", "").lower()
+        if h2h and job.team_id == league.get("my_team_id"):
+            link = yp.parse_matchup_link(html, job.league_id)
+            if link is None:
+                league["warnings"].append("My team page has no matchup link")
+            else:
+                mine = job.team_id
+                opponent = link["mid2"] if link["mid1"] == mine else link["mid1"]
+                league["matchup"] = {"week": link["week"], "team_ids": [mine, opponent]}
+                store.save_league(league)
+                self._add(yp.matchup_url(job.league_id, link["week"], link["mid1"], link["mid2"]), "matchup",
+                          league_id=job.league_id)
+                self._add(yp.team_url(job.league_id, opponent), "team", league_id=job.league_id, team_id=opponent)
         league["fetched_at"] = datetime.now(ET).isoformat(timespec="seconds")
         store.save_league(league)
-        if self._history and job.team_id == league.get("my_team_id"):
+        if self._history and not h2h and job.team_id == league.get("my_team_id"):
             for d in _missing_lineup_dates(job.league_id, job.team_id):
                 self._add(yp.team_url(job.league_id, job.team_id, d), "lineup",
                           league_id=job.league_id, team_id=job.team_id, date=d)

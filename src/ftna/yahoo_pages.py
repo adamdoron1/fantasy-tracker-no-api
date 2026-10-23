@@ -64,7 +64,8 @@ def _path(href: str) -> str:
 
 
 # Link texts that name a page rather than a league or team.
-_GENERIC_LINK_TEXT = {"my team", "team", "league", "roster", "view", "edit", "stats", "matchups", "standings"}
+_GENERIC_LINK_TEXT = {"my team", "team", "league", "roster", "view", "edit", "stats", "matchups", "standings",
+                      "projected stats", "view matchup"}
 
 
 def _name_text(a: Tag) -> str:
@@ -219,6 +220,15 @@ def parse_team_names(html: str, league_id: str) -> dict[str, str]:
     return names
 
 
+def parse_team_page_name(html: str, league_name: str) -> str | None:
+    """A team page's own team, from its title: "<league> - <team> | Fantasy Basketball | ..."."""
+    title = _soup(html).title
+    head = _text(title).split(" | ")[0] if title else ""
+    if league_name and head.startswith(f"{league_name} - "):
+        return head[len(league_name) + 3:] or None
+    return head.split(" - ", 1)[1] if " - " in head else None
+
+
 def parse_roster(html: str) -> list[dict]:
     """Players on a team page, shaped like yahoo_fantasy_api's roster() entries."""
     players = []
@@ -371,3 +381,64 @@ def lineup_body(form: dict, moves: dict[str, str]) -> list[list[str]]:
         if slot not in p["options"]:
             raise ValueError(f"{p['name']} can't go in {slot}; Yahoo offers {', '.join(p['options'])}")
     return [[n, moves.get(n, v)] for n, v in form["fields"]]
+
+
+# --- head-to-head matchups -----------------------------------------------------
+
+_MONTHS = {m: i for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug",
+                                       "Sep", "Oct", "Nov", "Dec"], start=1)}
+_RANGE_RE = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\s*[-–]\s*"
+                       r"(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+)?(\d{1,2})\b")
+
+
+def matchup_url(league_id: str, week: int, mid1: str, mid2: str) -> str:
+    return f"{YAHOO_BASE}/nba/{league_id}/matchup?week={week}&mid1={mid1}&mid2={mid2}"
+
+
+def parse_matchup_link(html: str, league_id: str) -> dict | None:
+    """This week's matchup from the "View Matchup" link on my team page:
+    {"week", "mid1", "mid2"}, or None in a league without matchups."""
+    pat = re.compile(rf"/nba/{league_id}/matchup\?week=(\d+)&(?:amp;)?mid1=(\d+)&(?:amp;)?mid2=(\d+)")
+    for a in _soup(html).find_all("a", href=True):
+        if m := pat.search(a["href"]):
+            return {"week": int(m[1]), "mid1": m[2], "mid2": m[3]}
+    return None
+
+
+def _week_dates(text: str, season_start_year: int) -> tuple[str, str] | None:
+    """The first "Oct 20 - 26" / "Oct 27 - Nov 2" range in the text, as ISO dates."""
+    m = _RANGE_RE.search(text)
+    if not m:
+        return None
+    m1, d1, m2, d2 = _MONTHS[m[1][:3]], int(m[2]), _MONTHS[(m[3] or m[1])[:3]], int(m[4])
+    year = lambda month: season_start_year if month >= 8 else season_start_year + 1  # season runs Oct-Apr
+    return f"{year(m1)}-{m1:02d}-{d1:02d}", f"{year(m2)}-{m2:02d}-{d2:02d}"
+
+
+def parse_matchup(html: str, league_id: str, team_ids: list[str], season_start_year: int) -> dict:
+    """A matchup page: {"dates": (start, end) | None, "stats": {team_id: {column: value}}}.
+
+    The stats table is found by its stat headers (FG%, PTS, ...); its rows are
+    matched to teams by their team links, or else in page order (mid1, mid2).
+    Columns use the standings' names (FG_RAW for "FGM/A", ...).
+    """
+    soup = _soup(html)
+    team_link = re.compile(rf"/nba/{league_id}/(\d+)$")
+    stats: dict[str, dict] = {}
+    for headers, rows in _tables(soup):
+        headers = [re.sub(r"[^\x20-\x7e]", "", h).strip() for h in headers]
+        if "PTS" not in headers or ("FG%" not in headers and "FGM/A" not in headers):
+            continue
+        found = []
+        for tr in rows:
+            values = _row_values(headers, tr.find_all("td"))
+            if not any(h in values for h in ("PTS", "FG%")) or not values.get("PTS", "").replace(",", "").replace(".", "").isdigit():
+                continue
+            link = next((a for a in tr.find_all("a", href=True) if team_link.search(_path(a["href"]))), None)
+            found.append((team_link.search(_path(link["href"]))[1] if link else None, values))
+        if len(found) >= 2:
+            for i, (team_id, values) in enumerate(found[:2]):
+                tid = team_id or team_ids[i]
+                stats[tid] = {STAT_HEADERS[h]: v for h, v in values.items() if h in STAT_HEADERS}
+            break
+    return {"dates": _week_dates(_text(soup), season_start_year), "stats": stats}

@@ -10,6 +10,7 @@ import * as pickups from "./views/pickups.js";
 import * as pricing from "./views/pricing.js";
 import * as schedule from "./views/schedule.js";
 import * as lineup from "./views/lineup.js";
+import * as matchup from "./views/matchup.js";
 import * as data from "./views/data.js";
 
 const VIEWS = [
@@ -21,6 +22,7 @@ const VIEWS = [
   { id: "pricing", label: "Pricing", view: pricing },
   { id: "schedule", label: "Schedule", view: schedule },
   { id: "lineup", label: "Lineup", view: lineup },
+  { id: "matchup", label: "Matchup", view: matchup },
   { id: "data", label: "NBA data", view: data, global: true },
 ];
 

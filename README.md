@@ -86,6 +86,18 @@ sent until you confirm.
   saved per league in `data/do_not_roster.json`.
 - **Edit lineup**: change single players by hand.
 
+## Head-to-head matchup
+
+The **Matchup** tab (H2H leagues) projects this week's matchup to the end of
+the week with today's rosters and no more pickups. A refresh of an H2H league
+reads my team page, the matchup page (week dates and both teams' totals so far)
+and the opponent's team page. For each remaining day each team's lineup is set
+like the H2H lineup planner (players with a game fill their eligible active
+slots, higher total z first; players out or on IL sit), every started player
+adds his per-game stats, and each category goes to the higher final (fewer
+turnovers wins). "Include today's games" is on before 7 pm Eastern, since
+Yahoo's totals include today's games once they're played.
+
 ## Where things live
 
 | Path | What |
@@ -97,6 +109,7 @@ sent until you confirm.
 | `projections/` | preseason projections, used until there are box scores |
 | `src/ftna/services.py` | standings, projections, trade, pickups, pricing, schedule, lineup balancing |
 | `src/ftna/balance.py` | the lineup balancing planner (an exact assignment, via scipy) |
+| `src/ftna/matchup.py` | the H2H rest-of-week matchup projection |
 | `src/ftna/main.py` | FastAPI endpoints |
 | `extension/` | Chrome extension (MV3) |
 | `frontend/` | Vite app |

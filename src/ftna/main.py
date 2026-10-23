@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import services, stats_source, store
+from ftna import matchup, services, stats_source, store
 from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
 
@@ -172,6 +172,12 @@ def get_do_not_roster(league_id: str):
 @app.post("/api/league/{league_id}/do-not-roster")
 def post_do_not_roster(league_id: str, body: DoNotRosterBody):
     return store.set_do_not_roster(league_id, body.player_id, body.name, body.on)
+
+
+@app.get("/api/league/{league_id}/matchup")
+def get_matchup(league_id: str, include_today: bool | None = None):
+    """This week's H2H matchup projected to the end of the week, current rosters only."""
+    return matchup.project(league_id, include_today)
 
 
 @app.get("/api/league/{league_id}/schedule")
