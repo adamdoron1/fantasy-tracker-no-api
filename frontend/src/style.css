@@ -152,3 +152,5 @@ tr.clickable:hover td { background: var(--mine); }
 .empty h2 { color: var(--text); }
 .ok-text { color: var(--ok); }
 hr.sep { border: 0; border-top: 1px solid var(--border); margin: 24px 0 8px; }
+table.compact { width: auto; margin-top: 8px; }
+table.compact th, table.compact td { padding: 4px 10px; }

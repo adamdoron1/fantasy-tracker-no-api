@@ -11,8 +11,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Stats logic lives in `src/ftna/tracker/`, copied from fantasy-basketball-tracker and
   DraftUtils (`price_manager.py`); the repo depends on neither. `scraped_league.py`
   mimics the `yahoo_fantasy_api` League methods that code calls.
-- `stats_source.py` switches player stats between box scores and the projection CSV
-  (no box scores yet). It also creates an empty `boxscores` table, since tracker
+- `stats_source.py` gives every feature its per-game player stats: the projection CSV before
+  box scores, then season averages blended with projections by W (`data/settings.json`). It also creates an empty `boxscores` table, since tracker
   queries fail if the table is missing.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.

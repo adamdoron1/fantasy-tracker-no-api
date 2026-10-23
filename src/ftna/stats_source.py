@@ -1,15 +1,24 @@
 """Where per-game player stats come from.
 
-Box scores once the database has any; until then, the preseason projection
-CSV (DraftUtils format: Name, Team, G, m/g, p/g, ..., fg%, fga/g, ft%, fta/g).
+Before any box scores: the preseason projection CSV (DraftUtils format: Name,
+Team, G, m/g, p/g, ..., fg%, fga/g, ft%, fta/g). After: each player's season
+averages blended with his projection, the projection counting as W games of
+data (data/settings.json "projection_weight_games"):
+
+    stat = (projection * W + season average * games played) / (W + games played)
+
+so every player moves toward his own numbers as his sample grows. W = 0 uses
+season stats only. Percentages are blended through makes and attempts.
 """
+import json
 from pathlib import Path
 
 import duckdb
 import pandas as pd
 
-from ftna.config import AGGREGATION_CONFIG_PATH, DB_PATH, PROJECTIONS_CSV
+from ftna.config import AGGREGATION_CONFIG_PATH, DATA_DIR, DB_PATH, PROJECTIONS_CSV
 from ftna.tracker import games_remaining
+from ftna.tracker.schedule_planner import _normalize_name
 from ftna.tracker.shared_data import SharedDataStore
 
 shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
@@ -18,6 +27,36 @@ _tracker_player_team_mapping = games_remaining.get_player_team_mapping
 _has_boxscores: bool | None = None
 _projections: pd.DataFrame | None = None
 _projected_stats: pd.DataFrame | None = None
+_blended: tuple | None = None  # (season stats frame, weight, blended frame)
+
+SETTINGS_PATH = DATA_DIR / "settings.json"
+DEFAULT_PROJECTION_WEIGHT = 10.0
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
+def name_key(name: str) -> str:
+    """Lowercase, no accents or periods, no Jr./Sr./II-V suffix."""
+    words = _normalize_name(name).replace(",", "").split()
+    while len(words) > 2 and words[-1] in _SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
+def _settings() -> dict:
+    return json.loads(SETTINGS_PATH.read_text()) if SETTINGS_PATH.exists() else {}
+
+
+def projection_weight() -> float:
+    """W: how many games of data a player's projection counts as."""
+    return float(_settings().get("projection_weight_games", DEFAULT_PROJECTION_WEIGHT))
+
+
+def set_projection_weight(games: float) -> None:
+    if games < 0:
+        raise ValueError("The projection weight can't be negative")
+    settings = _settings() | {"projection_weight_games": float(games)}
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(json.dumps(settings, indent=1))
 
 
 # Same columns, in the same order, as the table get_boxscore_data creates on
@@ -61,21 +100,75 @@ def has_boxscores() -> bool:
 
 def invalidate() -> None:
     global _has_boxscores, _projections, _projected_stats
+    global _blended
     _has_boxscores = None
     _projections = None
     _projected_stats = None
+    _blended = None
     shared.update_config(shared.aggregation_config)  # drops cached aggregates
 
 
 def player_stats() -> pd.DataFrame:
-    """Per-game stats from box scores, or the preseason projections before there are any."""
-    return shared.get_aggregated_stats() if has_boxscores() else projected_stats()
+    """Per-game stats per player: projections, blended with season averages
+    once there are box scores (see the module docstring).
+
+    The same frame is returned until the inputs change, so lookups built on
+    it (like the name matcher) can be cached.
+    """
+    global _blended
+    if not has_boxscores():
+        return projected_stats()
+    season = shared.get_aggregated_stats()
+    weight = projection_weight()
+    if weight == 0:
+        return season
+    if _blended is None or _blended[0] is not season or _blended[1] != weight:
+        _blended = (season, weight, blend(projected_stats(), season, weight))
+    return _blended[2]
+
+
+_RATES = ["minutes_per_game", "points", "rebounds", "assists", "steals", "blocks", "turnovers",
+          "three_ptm", "fgm", "fga", "ftm", "fta"]
+
+
+def blend(projected: pd.DataFrame, season: pd.DataFrame, weight: float) -> pd.DataFrame:
+    """Each player's per-game rates as (projection * W + season * n) / (W + n).
+
+    n is the player's games played this season; a player missing from the
+    projections keeps his season stats, one without games keeps his
+    projection. games_played stays the season-long expectation (projected
+    games) where there is a projection, since pricing and z-score weights use
+    it that way; season_games is the real count.
+    """
+    proj = projected.assign(_key=projected["player_name"].map(name_key)).drop_duplicates("_key").set_index("_key")
+    act = season.assign(_key=season["player_name"].map(name_key)).drop_duplicates("_key").set_index("_key")
+    rows = []
+    for key in act.index.union(proj.index):
+        a = act.loc[key] if key in act.index else None
+        p = proj.loc[key] if key in proj.index else None
+        n = float(a["games_played"]) if a is not None else 0.0
+        if p is None:
+            row = a.to_dict()
+        elif a is None or n == 0:
+            row = p.to_dict()
+        else:
+            row = {c: (p[c] * weight + a[c] * n) / (weight + n) for c in _RATES}
+            row["player_name"] = a["player_name"]
+            row["games_played"] = p["games_played"]
+        row["season_games"] = int(n)
+        row["fg_pct"] = row["fgm"] / row["fga"] if row["fga"] else 0.0
+        row["ft_pct"] = row["ftm"] / row["fta"] if row["fta"] else 0.0
+        rows.append(row)
+    return pd.DataFrame(rows)[list(season.columns) + ["season_games"]]
 
 
 def describe() -> dict:
-    if has_boxscores():
-        return {"kind": "boxscores", "file": Path(DB_PATH).name}
-    return {"kind": "projections", "file": Path(PROJECTIONS_CSV).name}
+    if not has_boxscores():
+        return {"kind": "projections", "file": Path(PROJECTIONS_CSV).name}
+    weight = projection_weight()
+    if weight == 0:
+        return {"kind": "boxscores", "file": Path(DB_PATH).name, "weight": 0.0}
+    return {"kind": "blend", "file": Path(PROJECTIONS_CSV).name, "weight": weight}
 
 
 def _projection_csv() -> pd.DataFrame:
@@ -115,12 +208,20 @@ def _projected_frame(p: pd.DataFrame) -> pd.DataFrame:
 
 
 def pricing_frame(min_games: int | None) -> pd.DataFrame:
-    """The projection CSV in the shape PricingManager.get_pricing_dataframe returns."""
-    p = _projection_csv()
+    """player_stats() in the shape PricingManager.get_pricing_dataframe returns.
+
+    min_games applies to the games behind each player's numbers: projected
+    games where there's a projection, real games for a player without one.
+    """
+    df = player_stats()
     if min_games is not None:
-        p = p[p["G"] >= min_games]
-    cols = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fga/g", "fta/g", "fg%", "ft%"]
-    return pd.concat([p[["Name"]], p["G"].rename("g"), p["m/g"].rename("mpg"), p[cols]], axis=1)
+        df = df[df["games_played"] >= min_games]
+    return pd.DataFrame({
+        "Name": df["player_name"], "g": df["games_played"], "mpg": df["minutes_per_game"],
+        "p/g": df["points"], "3/g": df["three_ptm"], "r/g": df["rebounds"], "a/g": df["assists"],
+        "s/g": df["steals"], "b/g": df["blocks"], "to/g": df["turnovers"],
+        "fga/g": df["fga"], "fta/g": df["fta"], "fg%": df["fg_pct"], "ft%": df["ft_pct"],
+    })
 
 
 def player_team_mapping(league=None, db_path: str = DB_PATH) -> pd.DataFrame:

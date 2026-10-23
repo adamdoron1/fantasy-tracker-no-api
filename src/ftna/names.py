@@ -7,18 +7,7 @@ enter the app, so every lookup downstream (projections, z-scores, free
 agents) finds the player.
 """
 
-from ftna.stats_source import player_stats
-from ftna.tracker.schedule_planner import _normalize_name
-
-_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
-
-
-def name_key(name: str) -> str:
-    """Lowercase, no accents or periods, no Jr./Sr./II-V suffix."""
-    words = _normalize_name(name).replace(",", "").split()
-    while len(words) > 2 and words[-1] in _SUFFIXES:
-        words.pop()
-    return " ".join(words)
+from ftna.stats_source import name_key, player_stats
 
 
 class _Matcher:

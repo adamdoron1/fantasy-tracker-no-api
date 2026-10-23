@@ -196,6 +196,22 @@ def post_pricing(body: PricingBody):
 
 # --- NBA data ----------------------------------------------------------------
 
+class StatsSettings(BaseModel):
+    projection_weight_games: float
+
+
+@app.get("/api/settings/stats")
+def get_stats_settings():
+    return {"projection_weight_games": stats_source.projection_weight(), "source": stats_source.describe()}
+
+
+@app.post("/api/settings/stats")
+def post_stats_settings(body: StatsSettings):
+    stats_source.set_projection_weight(body.projection_weight_games)
+    services.clear_caches()
+    return get_stats_settings()
+
+
 class DataRefresh(BaseModel):
     steps: list[str] = ["schedule", "boxscores", "injuries"]
 

@@ -124,6 +124,11 @@ def rosters(league_id: str) -> dict:
 _player_data_cache: dict[str, tuple] = {}
 
 
+def clear_caches() -> None:
+    """Forget computed lookups after the player stats change (new data or weight)."""
+    _player_data_cache.clear()
+
+
 def _player_data(end_date: str, num_teams: int) -> tuple:
     """(z, stats, games, replacement) lookups; cached until NBA data is refreshed."""
     key = f"{end_date}|{num_teams}"
@@ -254,10 +259,7 @@ def free_agents(league_id: str) -> list[dict]:
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
             league_id: str | None, free_agents_only: bool) -> dict:
-    if stats_source.has_boxscores():
-        stats_df = shared.pricing_manager.get_pricing_dataframe(shared.aggregation_config, min_games=min_games)
-    else:
-        stats_df = stats_source.pricing_frame(min_games)
+    stats_df = stats_source.pricing_frame(min_games)
     prices = shared.pricing_manager.calculate_prices(
         stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punt_categories or None,
     )
@@ -464,7 +466,8 @@ def team_z(league_id: str, ignore: list[str]) -> dict:
     return {
         "categories": [label for label, _ in Z_CATS],
         "teams": out,
-        "weights": "box score games played" if stats_source.has_boxscores() else "projected games",
+        "weights": ("box score games played" if stats_source.describe()["kind"] == "boxscores"
+                    else "projected games"),
     }
 
 

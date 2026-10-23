@@ -60,8 +60,11 @@ The first time:
    Do this daily; the Yahoo pages don't carry per-game stats.
 
 Until the database has any box scores, player stats come from the preseason
-projection file (`FTNA_PROJECTIONS_CSV`, DraftUtils format). The header shows
-which source is in use. Once the first box scores are loaded, it switches to them.
+projection file (`FTNA_PROJECTIONS_CSV`, DraftUtils format). After that, each
+player's season averages are blended with his projection:
+(projection × W + season average × games played) ÷ (W + games played), where W
+is how many games the projection counts as (10 by default; set it on the NBA
+data tab, 0 = season stats only). The header shows which source is in use.
 2. Make sure you're logged in to Yahoo in Chrome, then click **Refresh from Yahoo**.
 
 ## Lineups
