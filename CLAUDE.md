@@ -20,3 +20,5 @@ extension (the Yahoo API is closed). See README.md for the flow.
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.
+- DuckDB 2: `register()`/`unregister()` fail while a query result on the same connection is only
+  partly read (e.g. after `.fetchone()`); read such results to the end with `.fetchall()`.

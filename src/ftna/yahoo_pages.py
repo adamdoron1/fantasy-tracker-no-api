@@ -241,7 +241,13 @@ def parse_roster(html: str) -> list[dict]:
             nba_team = m[1]
             eligible = [p.strip() for p in m[2].split(",")]
             cell_text = cell_text[m.end():]
-        status = m[1] if (m := _STATUS_RE.search(cell_text)) else ""
+        # Yahoo marks the status ("O", "INJ", "DTD") in its own element, ahead
+        # of the "LAC - SG,SF" text; the text search is the fallback.
+        tag = name_cell.find(class_="ysf-player-status") or name_cell.find(class_="F-injury")
+        if tag and _text(tag):
+            status = _text(tag)
+        else:
+            status = m[1] if (m := _STATUS_RE.search(cell_text)) else ""
         players.append({
             "name": name,
             "player_id": player_id,

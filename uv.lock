@@ -250,7 +250,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.15.0" },
-    { name = "duckdb", specifier = ">=1.4.2" },
+    { name = "duckdb", specifier = ">=2.0" },
     { name = "fastapi", specifier = ">=0.146.0" },
     { name = "nba-api", specifier = "==1.11.4" },
     { name = "numpy", specifier = ">=2.5.4" },

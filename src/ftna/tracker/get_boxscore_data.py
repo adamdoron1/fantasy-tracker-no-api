@@ -262,11 +262,13 @@ def load_boxscores_to_duckdb(
     # Connect to DuckDB
     con = duckdb.connect(db_path)
 
-    # Determine if the table already exists so we don't try to CREATE it again
-    table_exists = con.execute(
+    # Determine if the table already exists so we don't try to CREATE it again.
+    # Read the result to the end: DuckDB 2 refuses register() below while a
+    # query result on this connection is only partly read.
+    table_exists = bool(con.execute(
         "SELECT 1 FROM information_schema.tables WHERE table_name = ?",
         [table_name],
-    ).fetchone() is not None
+    ).fetchall())
 
     table_created = table_exists
 
