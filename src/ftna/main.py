@@ -192,12 +192,13 @@ class PricingBody(BaseModel):
     budget: int = 200
     league_id: str | None = None
     free_agents_only: bool = False
+    projection_weight_games: float | None = None  # None: the saved setting
 
 
 @app.post("/api/pricing")
 def post_pricing(body: PricingBody):
     return services.pricing(body.punt_categories, body.min_games, body.nteams, body.budget,
-                            body.league_id, body.free_agents_only)
+                            body.league_id, body.free_agents_only, body.projection_weight_games)
 
 
 # --- NBA data ----------------------------------------------------------------

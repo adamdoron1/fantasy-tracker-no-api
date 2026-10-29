@@ -2,12 +2,6 @@ import { get, post } from "../api.js";
 import { h, message } from "../dom.js";
 import { showStatsSource } from "../source.js";
 
-const STEPS = [
-  ["schedule", "NBA schedule", "ESPN, a few seconds"],
-  ["boxscores", "Box scores", "NBA API; the first load takes a while"],
-  ["injuries", "Injuries", "BasketballMonster plus Yahoo statuses from the saved rosters"],
-];
-
 let timer = null;
 
 // Share of a player's numbers that comes from his season stats after n games.
@@ -57,7 +51,6 @@ async function weightCard() {
 export async function render(el) {
   const logBox = h("pre", { class: "log" });
   const stateLine = h("p");
-  const checks = STEPS.map(([id]) => h("input", { type: "checkbox", checked: true, value: id }));
 
   async function poll() {
     const s = await get("/api/data/status").catch((e) => ({ state: "error", log: [e.message] }));
@@ -68,27 +61,16 @@ export async function render(el) {
     else showStatsSource();
   }
 
-  async function start() {
-    const steps = checks.filter((c) => c.checked).map((c) => c.value);
-    try {
-      await post("/api/data/refresh", { steps });
-    } catch (e) {
-      stateLine.replaceChildren(message(e.message, "error"));
-    }
-    poll();
-  }
 
   const weightBox = h("div");
   weightCard().then((box) => weightBox.replaceChildren(box));
   el.replaceChildren(
     h("div", { class: "view-head" }, h("h2", {}, "NBA data")),
     weightBox,
-    h("p", { class: "muted small" }, "Stats, schedule and injuries come from NBA sources, not Yahoo. Refresh them daily; the views use them for pricing, projections and the planner."),
-    h("div", { class: "card" },
-      STEPS.map(([, label, note], i) => h("label", { class: "row" }, checks[i], h("b", {}, label), h("span", { class: "muted small" }, note))),
-      h("button", { onclick: start }, "Refresh NBA data"),
-      stateLine,
-      logBox),
+    h("p", { class: "muted small" },
+      "Stats, schedule and injuries come from NBA sources, not Yahoo: the schedule from ESPN, box scores from the NBA API, " +
+      "injuries from Basketball Monster plus Yahoo statuses. Refresh them daily with Refresh NBA data at the top."),
+    h("div", { class: "card" }, h("h3", {}, "Last refresh"), stateLine, logBox),
   );
   poll();
 }

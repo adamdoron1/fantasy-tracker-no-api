@@ -1,5 +1,5 @@
 import "./style.css";
-import { get } from "./api.js";
+import { get, post } from "./api.js";
 import { showStatsSource } from "./source.js";
 import { detectExtension, onExtensionMessage, startRefresh } from "./extension.js";
 import * as standings from "./views/standings.js";
@@ -30,7 +30,7 @@ const $ = (id) => document.getElementById(id);
 // The extension only runs in Chrome on the Mac, where the page is opened at localhost.
 const onThisMac = ["localhost", "127.0.0.1"].includes(location.hostname);
 // Yahoo refreshes need the extension, so their buttons only show on the Mac.
-if (!onThisMac) document.querySelector(".refresh").hidden = true;
+if (!onThisMac) $("refresh-league").hidden = $("refresh-all").hidden = true;
 const state = {
   leagues: [],
   leagueId: localStorage.getItem("ftna.league"),
@@ -121,6 +121,43 @@ function refresh(leagues) {
 }
 
 $("refresh-all").onclick = () => refresh(null);
+
+// NBA data (schedule, box scores, injuries) refreshes on the backend; poll it into the progress bar.
+const NBA_STEPS = ["schedule", "boxscores", "injuries"];
+
+async function pollNba() {
+  const s = await get("/api/data/status").catch((e) => ({ state: "failed", log: [e.message] }));
+  if (s.state === "running") {
+    $("crawl").hidden = false;
+    $("crawl-fill").style.width = `${(100 * NBA_STEPS.indexOf(s.step)) / NBA_STEPS.length}%`;
+    $("crawl-text").textContent = `NBA data: ${s.step || "starting"}…`;
+    setTimeout(pollNba, 2000);
+    return;
+  }
+  $("crawl").hidden = true;
+  $("refresh-nba").disabled = false;
+  const failures = s.log.filter((line) => line.includes("failed"));
+  if (failures.length) notice(`NBA data refresh: ${failures.join(" · ")}`, "error");
+  else notice(`NBA data refreshed: ${s.log.filter((l) => !l.endsWith("started")).map((l) => l.slice(9)).join(" · ")}`, "ok");
+  showStatsSource();
+  render();
+}
+
+$("refresh-nba").onclick = async () => {
+  $("refresh-nba").disabled = true;
+  try {
+    await post("/api/data/refresh", { steps: NBA_STEPS });
+    if (state.tab === "data") render(); // its log follows the new run
+  } catch (e) {
+    // already running (maybe started elsewhere): follow that run instead
+    if (!e.message.includes("already running")) {
+      $("refresh-nba").disabled = false;
+      notice(e.message, "error");
+      return;
+    }
+  }
+  pollNba();
+};
 $("refresh-league").onclick = () => refresh([state.leagueId]);
 
 function showCrawl(status) {
@@ -149,6 +186,11 @@ drawTabs();
 showStatsSource();
 await loadLeagues();
 render();
+// A refresh started before this page loaded: show its progress.
+if ((await get("/api/data/status").catch(() => null))?.state === "running") {
+  $("refresh-nba").disabled = true;
+  pollNba();
+}
 state.hasExtension = await detectExtension();
 if (!state.hasExtension) {
   notice(onThisMac

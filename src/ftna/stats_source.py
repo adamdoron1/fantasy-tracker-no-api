@@ -108,17 +108,20 @@ def invalidate() -> None:
     shared.update_config(shared.aggregation_config)  # drops cached aggregates
 
 
-def player_stats() -> pd.DataFrame:
+def player_stats(weight: float | None = None) -> pd.DataFrame:
     """Per-game stats per player: projections, blended with season averages
     once there are box scores (see the module docstring).
 
     The same frame is returned until the inputs change, so lookups built on
-    it (like the name matcher) can be cached.
+    it (like the name matcher) can be cached. weight overrides the saved
+    projection weight for one call (Pricing's what-if) and isn't cached.
     """
     global _blended
     if not has_boxscores():
         return projected_stats()
     season = shared.get_aggregated_stats()
+    if weight is not None and weight != projection_weight():
+        return season if weight == 0 else blend(projected_stats(), season, weight)
     weight = projection_weight()
     if weight == 0:
         return season
@@ -207,13 +210,13 @@ def _projected_frame(p: pd.DataFrame) -> pd.DataFrame:
     })
 
 
-def pricing_frame(min_games: int | None) -> pd.DataFrame:
+def pricing_frame(min_games: int | None, weight: float | None = None) -> pd.DataFrame:
     """player_stats() in the shape PricingManager.get_pricing_dataframe returns.
 
     min_games applies to the games behind each player's numbers: projected
     games where there's a projection, real games for a player without one.
     """
-    df = player_stats()
+    df = player_stats(weight)
     if min_games is not None:
         df = df[df["games_played"] >= min_games]
     return pd.DataFrame({

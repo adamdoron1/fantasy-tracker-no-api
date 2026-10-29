@@ -258,12 +258,15 @@ def free_agents(league_id: str) -> list[dict]:
 
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
-            league_id: str | None, free_agents_only: bool) -> dict:
-    stats_df = stats_source.pricing_frame(min_games)
+            league_id: str | None, free_agents_only: bool, projection_weight_games: float | None = None) -> dict:
+    stats_df = stats_source.pricing_frame(min_games, projection_weight_games)
     prices = shared.pricing_manager.calculate_prices(
         stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punt_categories or None,
     )
     merged = merge_prices_with_stats(stats_df, prices)
+    # Prices come from the total; show the mean over categories. With punts the total is already a
+    # weighted mean over the kept categories (each weight is divided by their count).
+    merged["Mean_Z"] = merged.pop("Total_Z") / (1 if punt_categories else len(Z_CATS))
     if league_id:
         owners = _owners(league_id)
         merged.insert(1, "Owner", [owners.get(_normalize_name(n), "") for n in merged["Name"]])

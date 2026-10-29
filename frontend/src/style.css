@@ -94,7 +94,8 @@ input.narrow { width: 70px; }
 .brand { font-weight: 700; }
 .source { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .top select { min-width: 0; max-width: 100%; flex: 1 1 200px; }
-.refresh { display: flex; gap: 8px; margin-left: auto; }
+.refresh { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.refresh button { white-space: nowrap; }
 
 .crawl { display: flex; align-items: center; gap: 12px; padding: 8px 16px; font-size: 13px; color: var(--muted); }
 .bar { flex: 0 0 160px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
