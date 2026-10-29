@@ -16,9 +16,54 @@ export const CATS = [
 
 const isMine = (myTeam) => (row) => row.Team === myTeam;
 
-export function projectedTable(payload, myTeam, onTeam) {
+// Per game or totals, shared by the projections and trade views.
+export function projectionMode() {
+  try {
+    return localStorage.getItem("ftna.projectionsMode") === "totals" ? "totals" : "per_game";
+  } catch {
+    return "per_game";
+  }
+}
+
+function setProjectionMode(mode) {
+  try {
+    localStorage.setItem("ftna.projectionsMode", mode);
+  } catch {
+    // private window: the choice just won't be remembered
+  }
+}
+
+export function modeToggle(onChange) {
+  const mode = projectionMode();
+  return h("div", { class: "segmented" },
+    [["per_game", "Per game"], ["totals", "Totals"]].map(([m, label]) =>
+      h("button", { class: m === mode ? "active" : "", onclick: () => { setProjectionMode(m); onChange(); } }, label)));
+}
+
+// A projected value, divided by the team's projected games when perGame (FG% and FT% stay as they are).
+export function projectedValue(payload, perGame) {
+  const pct = new Set(CATS.filter(([, , fmt]) => fmt === "pct").map(([key]) => key));
+  return (row, key) => {
+    const games = payload.team_details[row.Team]?.games_filled;
+    return perGame && !pct.has(key) && games ? row[key] / games : row[key];
+  };
+}
+
+export function fmtProjected(perGame) {
+  const fmts = Object.fromEntries(CATS.map(([key, , fmt]) => [key, fmt]));
+  return (key, v) => {
+    if (v === null || v === undefined) return "";
+    if (fmts[key] === "pct") return v.toFixed(3).replace(/^0/, "");
+    return perGame ? v.toFixed(2) : Math.round(v).toLocaleString();
+  };
+}
+
+export function projectedTable(payload, myTeam, onTeam, { perGame = false } = {}) {
+  const value = projectedValue(payload, perGame);
+  const fmt = fmtProjected(perGame);
   const rows = payload.standings.map((r) => ({
     ...r,
+    ...Object.fromEntries(CATS.map(([key]) => [key, value(r, key)])),
     games: payload.team_details[r.Team]?.games_filled,
   }));
   return table(
@@ -27,20 +72,15 @@ export function projectedTable(payload, myTeam, onTeam) {
       { key: "Team" },
       { key: "Total_Roto", label: "Roto", fmt: "dec1", cls: "num strong" },
       { key: "games", label: "Games", fmt: "int", cls: "num" },
-      ...CATS.map(([key, label, fmt]) => ({
+      ...CATS.map(([key, label, catFmt]) => ({
         key,
-        label,
+        label: perGame && catFmt !== "pct" ? `${label}/G` : label,
         cls: "num",
-        render: (r) => `${fmtValue(r[key], fmt)} (${r[`${key}_roto`]})`,
+        render: (r) => `${fmt(key, r[key])} (${r[`${key}_roto`]})`,
       })),
     ],
     { highlight: isMine(myTeam), onRow: onTeam && ((r) => onTeam(r.Team)) },
   );
-}
-
-function fmtValue(v, fmt) {
-  if (v === null || v === undefined) return "";
-  return fmt === "pct" ? v.toFixed(3).replace(/^0/, "") : Math.round(v).toLocaleString();
 }
 
 // Before/after roto points per team for a trade or pickup.

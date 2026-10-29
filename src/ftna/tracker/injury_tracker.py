@@ -132,7 +132,7 @@ def calculate_games_missed_from_code(injury_code: str) -> Optional[int]:
 # ==============================================================================
 
 def fetch_bbm_injury_data(timeout: int = 10) -> pd.DataFrame:
-    """Fetch injury projections from Basketball Monster.
+    """Fetch injury projections for all players (not just the top ones) from Basketball Monster.
 
     Side effect: Makes HTTP request and scrapes website.
 
@@ -147,16 +147,35 @@ def fetch_bbm_injury_data(timeout: int = 10) -> pd.DataFrame:
         requests.RequestException: If request fails
     """
     url = 'https://basketballmonster.com/playerrankings.aspx'
+    session = requests.Session()
+    session.headers['User-Agent'] = 'Mozilla/5.0'
 
-    response = requests.get(
-        url,
-        headers={'User-Agent': 'Mozilla/5.0'},
-        timeout=timeout
-    )
+    # The page lists only top players by default. Switching its "Only Top Players" select to
+    # "All Players" is an ASP.NET postback: resend the page's form with that one value changed.
+    response = session.get(url, timeout=timeout)
+    response.raise_for_status()
+    form = BeautifulSoup(response.text, 'html.parser').find('form', id='form1')
+    if not form:
+        raise ValueError("Could not find the player rankings form on Basketball Monster")
+    fields = {}
+    for inp in form.find_all('input'):
+        name = inp.get('name')
+        if not name or inp.get('type') in ('submit', 'button', 'image'):
+            continue
+        if inp.get('type') in ('checkbox', 'radio') and not inp.has_attr('checked'):
+            continue
+        fields[name] = inp.get('value', '')
+    for select in form.find_all('select'):
+        option = select.find('option', selected=True) or select.find('option')
+        if select.get('name') and option:
+            fields[select['name']] = option.get('value', '')
+    fields.update({'PlayerFilterControl': 'AllPlayers', '__EVENTTARGET': 'PlayerFilterControl', '__EVENTARGUMENT': ''})
+
+    response = session.post(url, data=fields, timeout=timeout)
     response.raise_for_status()
 
     soup = BeautifulSoup(response.text, 'html.parser')
-    table = soup.find('table', class_='datatable')
+    table = soup.find('table', class_='modern-stats-table')
 
     if not table:
         raise ValueError("Could not find player rankings table on Basketball Monster")
@@ -164,13 +183,14 @@ def fetch_bbm_injury_data(timeout: int = 10) -> pd.DataFrame:
     rows = table.find_all('tr')
 
     # Parse table
-    data = []
     headers = [th.get_text(strip=True) for th in rows[0].find_all(['th', 'td'])]
+    if 'Inj' not in headers or 'Name' not in headers:
+        raise ValueError(f"Basketball Monster rankings table has no Inj/Name column: {headers}")
 
+    data = []
     for row in rows[1:]:  # Skip header
-        cols = row.find_all('td')
-        if len(cols) > 0:
-            row_data = [col.get_text(strip=True) for col in cols]
+        row_data = [col.get_text(strip=True) for col in row.find_all('td')]
+        if len(row_data) == len(headers):  # skips repeated header and spacer rows
             data.append(row_data)
 
     # Create DataFrame
@@ -344,12 +364,9 @@ def refresh_injury_data_from_bbm(
     """
     print("Fetching injury data from Basketball Monster...")
 
-    # Fetch BBM injury data
-    try:
-        bbm_df = fetch_bbm_injury_data(timeout=timeout)
-    except Exception as e:
-        print(f"BBM fetch failed: {e}")
-        bbm_df = pd.DataFrame(columns=['player_name', 'team_abbrev', 'injury_code', 'games_to_miss', 'injury_status'])
+    # Fetch BBM injury data. A failure fails the refresh and keeps the previous table: BBM's
+    # games-to-miss estimates are what the projections need, and Yahoo alone has none.
+    bbm_df = fetch_bbm_injury_data(timeout=timeout)
 
     bbm_count = len(bbm_df)
     if bbm_count > 0:

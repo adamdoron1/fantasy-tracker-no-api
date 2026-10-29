@@ -14,6 +14,9 @@
   --error-bg: #fdecea;
   --cell-on: #dff3e8;
   --cell-bench: #f1f2f4;
+  --team-1: #2a78d6; --team-2: #eb6834; --team-3: #1baf7a; --team-4: #eda100;
+  --team-5: #e87ba4; --team-6: #008300; --team-7: #6250d6; --team-8: #e34948;
+  --team-9: #a0662a; --team-10: #5d7489; --team-11: #7d8a12; --team-12: #a13d96;
   color-scheme: light;
 }
 
@@ -34,6 +37,9 @@
     --error-bg: #3d1d1b;
     --cell-on: #1f3a2c;
     --cell-bench: #262c37;
+    --team-1: #3987e5; --team-2: #d95926; --team-3: #199e70; --team-4: #c98500;
+    --team-5: #d55181; --team-6: #008300; --team-7: #9085e9; --team-8: #e66767;
+    --team-9: #b77a3a; --team-10: #8299ae; --team-11: #96a32a; --team-12: #c066b5;
     color-scheme: dark;
   }
 }
@@ -156,3 +162,18 @@ table.compact { width: auto; margin-top: 8px; }
 table.compact th, table.compact td { padding: 4px 10px; }
 .score { margin: 4px 0 12px; }
 .score .big { font-size: 28px; font-weight: 700; margin-right: 6px; }
+
+.chart-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin: 8px 0; padding: 4px 0; }
+.catchart { display: block; font-size: 11px; font-variant-numeric: tabular-nums; }
+.catchart text { fill: var(--text); }
+.catchart rect.backing { fill: var(--surface); }
+.catchart text.cat { fill: var(--muted); font-size: 12px; font-weight: 600; }
+.catchart line.axis { stroke: var(--border); }
+.catchart line.mark { stroke-width: 2; stroke-linecap: round; }
+.catchart line.was { stroke-width: 1.5; stroke-dasharray: 4 3; opacity: 0.8; }
+.catchart line.leader { stroke: var(--muted); stroke-width: 0.75; stroke-dasharray: 2 2; }
+.catchart .mine line.mark { stroke-width: 3.5; }
+.catchart .mine text { font-weight: 700; }
+.catchart rect.hit { fill: transparent; }
+.catchart g.team { transition: opacity 0.15s; }
+.catchart.focusing g.team:not(.focus) { opacity: 0.15; }
