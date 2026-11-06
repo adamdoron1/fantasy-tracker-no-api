@@ -1,6 +1,7 @@
 import { get } from "../api.js";
 import { h, load } from "../dom.js";
 import { table } from "../table.js";
+import { categoryChart } from "./category_chart.js";
 
 const PCT = new Set(["FG%", "FT%"]);
 const SOURCE_NOTE = {
@@ -69,5 +70,14 @@ export async function render(el, ctx) {
       (perGame ? "Counting stats divided by games played (GP); FG% and FT% unchanged. Roto points in brackets"
         : "Season totals with roto points per category in brackets") + (SOURCE_NOTE[data.points_source] || ".")),
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
+    h("h3", {}, "By category"),
+    h("p", { class: "muted small" }, "Each column runs from the lowest team (bottom) to the highest (top). Hover a team to pick it out."),
+    categoryChart(data.teams, cats.map((c) => [c, perGame && !PCT.has(c) ? `${c}/G` : c]), {
+      value: (r, c) => r[c],
+      fmt: (c, v) => value(c, v),
+      points: (r, c) => r[`${c} pts`],
+      highlight: [data.my_team],
+      title: perGame ? "Per-game value per category" : "Season total per category",
+    }),
   );
 }

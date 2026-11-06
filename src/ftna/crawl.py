@@ -32,6 +32,10 @@ class Job:
     moves: dict[str, str] = field(default_factory=dict)  # lineup jobs: player_id -> slot
 
 
+_SIGNED_OUT = ("Yahoo sent the extension's pages logged out, so lineups can't be changed. Log in to Yahoo "
+               "in the Chrome profile the extension is installed in, then try again.")
+
+
 @dataclass
 class CrawlState:
     state: str = "idle"  # idle | running | done | failed
@@ -110,8 +114,10 @@ class Crawl:
         self._pending[job.id] = job
         return job
 
-    def submit(self, job_id: int, http_status: int, final_url: str, html: str) -> Job | None:
-        """Record a downloaded page and return the next job, if any."""
+    def submit(self, job_id: int, http_status: int, final_url: str, html: str, error: str = "") -> Job | None:
+        """Record a downloaded page and return the next job, if any.
+
+        Status 0 means no page: the lineup POST's redirect wasn't followed, or the fetch failed."""
         with self._lock:
             job = self._pending.pop(job_id, None)
             if job is None or self.status.state != "running":
@@ -120,10 +126,22 @@ class Crawl:
             if yp.is_login_page(final_url):
                 self._fail("Yahoo asked for a login. Log in to Yahoo in Chrome, then refresh again.")
                 return None
-            if http_status != 200:
-                self.status.warnings.append(f"{job.url} answered HTTP {http_status}")
+            if job.kind == "lineup_submit" and http_status != 200:
+                # Yahoo may have saved it anyway (it redirects after saving): read the lineup back
+                if error:
+                    self.status.warnings.append(f"Sending the lineup: {error}")
+                self._add(yp.team_url(job.league_id, job.team_id, job.date or None), "lineup_verify",
+                          league_id=job.league_id, team_id=job.team_id, date=job.date, moves=job.moves)
+            elif http_status != 200:
+                self.status.warnings.append(f"{job.url}: {error or f'answered HTTP {http_status}'}")
             else:
                 store.save_raw(_raw_name(job), html)
+                if yp.is_signed_out(html):
+                    if job.kind.startswith("lineup_"):
+                        self._fail(_SIGNED_OUT)
+                        return None
+                    if _SIGNED_OUT not in self.status.warnings:
+                        self.status.warnings.append(_SIGNED_OUT)
                 try:
                     self._handle(job, html)
                 except Exception as e:

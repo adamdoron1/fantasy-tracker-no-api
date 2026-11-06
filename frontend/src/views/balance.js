@@ -25,12 +25,18 @@ function today() {
 
 const pct = (v) => `${(100 * v).toFixed(1)}%`;
 
-export async function renderBalance(el) {
+// quiet: re-plan in place (after a do-not-roster change) without the "Loading…" placeholder, which
+// shrinks the page and scrolls it back to the top.
+export async function renderBalance(el, { quiet = false } = {}) {
   chosenDate = chosenDate || today();
   chosenLeague = chosenLeague ?? savedLeague();
   const status = h("div");
-  const data = await load(el, () => get(`/api/balance?date=${chosenDate}`));
+  const url = `/api/balance?date=${chosenDate}`;
+  const data = quiet
+    ? await get(url).catch((e) => (el.replaceChildren(message(e.message, "error")), null))
+    : await load(el, () => get(url));
   if (!data) return;
+  const scrollY = window.scrollY;
 
   async function run(lineups, verb) {
     if (!(await detectExtension())) {
@@ -87,9 +93,10 @@ export async function renderBalance(el) {
       "In roto leagues it chooses slots so Played ÷ Max stays even across positions; head-to-head has nothing to balance. " +
       "Locked and IL players stay put. Nothing is sent until you apply and confirm."),
     status,
-    ...(planned.length ? planned.map((l) => leagueCard(l, () => renderBalance(el)))
+    ...(planned.length ? planned.map((l) => leagueCard(l, () => renderBalance(el, { quiet: true })))
       : [message(`Click “Plan from Yahoo” to read ${chosenLeague ? "this team" : "your teams"} for this date.`)]),
   );
+  if (quiet) window.scrollTo(0, scrollY);
 }
 
 const INACTIVE = ["BN", "IL", "IL+", "NA"];

@@ -119,8 +119,16 @@ export function playersUsed(detail) {
 }
 
 // A checkbox list of names; returns {el, selected()}.
-export function checklist(names) {
+// label(name), if given, returns the text (or element) shown next to each box.
+export function checklist(names, label = (n) => n) {
   const boxes = names.map((n) => h("input", { type: "checkbox", value: n }));
-  const el = h("div", { class: "checklist" }, names.map((n, i) => h("label", {}, boxes[i], n)));
+  const el = h("div", { class: "checklist" }, names.map((n, i) => h("label", {}, boxes[i], label(n))));
   return { el, selected: () => boxes.filter((b) => b.checked).map((b) => b.value) };
+}
+
+// Green for a positive z-score, red for a negative one, stronger up to |z| = 1.
+export function zStyle(z) {
+  if (z === null || z === undefined) return "";
+  const a = (0.4 * Math.min(Math.abs(z), 1)).toFixed(2);
+  return z < 0 ? `background: rgba(220, 70, 70, ${a})` : `background: rgba(40, 170, 90, ${a})`;
 }

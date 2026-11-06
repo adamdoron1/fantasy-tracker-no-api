@@ -2,14 +2,9 @@
 import { post } from "../api.js";
 import { h, load } from "../dom.js";
 import { table } from "../table.js";
+import { zStyle } from "./shared.js";
 
 // Cell tint for a z-score: red at -1 or below, green at +1 or above, clear at 0.
-function zStyle(z) {
-  if (z === null || z === undefined) return "";
-  const a = (0.4 * Math.min(Math.abs(z), 1)).toFixed(2);
-  return z < 0 ? `background: rgba(220, 70, 70, ${a})` : `background: rgba(40, 170, 90, ${a})`;
-}
-
 const fmtZ = (v) => (v === null || v === undefined ? "—" : v.toFixed(2));
 
 function storageKey(leagueId) {

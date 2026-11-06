@@ -27,9 +27,13 @@ _tracker_player_team_mapping = games_remaining.get_player_team_mapping
 _has_boxscores: bool | None = None
 _projections: pd.DataFrame | None = None
 _projected_stats: pd.DataFrame | None = None
-_blended: tuple | None = None  # (season stats frame, weight, blended frame)
+_blended: tuple | None = None  # (season stats frame, weight, per-player weights, blended frame)
+_player_weights: dict | None = None
 
 SETTINGS_PATH = DATA_DIR / "settings.json"
+# Per-player projection weights for players whose season so far isn't a fair guide (injury,
+# role change, tiny sample): {name_key: {"name", "weight", "note"}}. Used in every league.
+PLAYER_WEIGHTS_PATH = DATA_DIR / "player_weights.json"
 DEFAULT_PROJECTION_WEIGHT = 10.0
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 
@@ -57,6 +61,36 @@ def set_projection_weight(games: float) -> None:
     settings = _settings() | {"projection_weight_games": float(games)}
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS_PATH.write_text(json.dumps(settings, indent=1))
+
+
+def player_weights() -> dict[str, dict]:
+    """{name_key: {"name", "weight", "note"}}: per-player overrides of W."""
+    global _player_weights
+    if _player_weights is None:
+        _player_weights = (json.loads(PLAYER_WEIGHTS_PATH.read_text(encoding="utf-8"))
+                           if PLAYER_WEIGHTS_PATH.exists() else {})
+    return _player_weights
+
+
+def _save_player_weights(weights: dict[str, dict]) -> None:
+    global _player_weights, _blended
+    PLAYER_WEIGHTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PLAYER_WEIGHTS_PATH.write_text(json.dumps(weights, indent=1, ensure_ascii=False), encoding="utf-8")
+    _player_weights = weights
+    _blended = None
+
+
+def set_player_weight(name: str, weight: float, note: str = "") -> None:
+    if weight < 0:
+        raise ValueError("The projection weight can't be negative")
+    if not name.strip():
+        raise ValueError("No player name")
+    _save_player_weights(player_weights() | {name_key(name): {"name": name.strip(), "weight": float(weight),
+                                                              "note": note.strip()}})
+
+
+def remove_player_weight(name: str) -> None:
+    _save_player_weights({k: v for k, v in player_weights().items() if k != name_key(name)})
 
 
 # Same columns, in the same order, as the table get_boxscore_data creates on
@@ -108,34 +142,41 @@ def invalidate() -> None:
     shared.update_config(shared.aggregation_config)  # drops cached aggregates
 
 
-def player_stats(weight: float | None = None) -> pd.DataFrame:
+def player_stats(weight: float | None = None, per_player: bool = True) -> pd.DataFrame:
     """Per-game stats per player: projections, blended with season averages
     once there are box scores (see the module docstring).
 
     The same frame is returned until the inputs change, so lookups built on
     it (like the name matcher) can be cached. weight overrides the saved
-    projection weight for one call (Pricing's what-if) and isn't cached.
+    projection weight for one call (a tab's what-if) and isn't cached.
+    per_player applies the players' own weights (player_weights()) in place
+    of W; Pricing turns it off unless asked.
     """
     global _blended
     if not has_boxscores():
         return projected_stats()
     season = shared.get_aggregated_stats()
-    if weight is not None and weight != projection_weight():
-        return season if weight == 0 else blend(projected_stats(), season, weight)
+    overrides = {k: v["weight"] for k, v in player_weights().items()} if per_player else {}
+    if (weight is not None and weight != projection_weight()) or not per_player:
+        weight = projection_weight() if weight is None else weight
+        return season if weight == 0 and not overrides else blend(projected_stats(), season, weight, overrides)
     weight = projection_weight()
-    if weight == 0:
+    if weight == 0 and not overrides:
         return season
-    if _blended is None or _blended[0] is not season or _blended[1] != weight:
-        _blended = (season, weight, blend(projected_stats(), season, weight))
-    return _blended[2]
+    if _blended is None or _blended[0] is not season or _blended[1] != weight or _blended[2] != overrides:
+        _blended = (season, weight, overrides, blend(projected_stats(), season, weight, overrides))
+    return _blended[3]
 
 
 _RATES = ["minutes_per_game", "points", "rebounds", "assists", "steals", "blocks", "turnovers",
           "three_ptm", "fgm", "fga", "ftm", "fta"]
 
 
-def blend(projected: pd.DataFrame, season: pd.DataFrame, weight: float) -> pd.DataFrame:
+def blend(projected: pd.DataFrame, season: pd.DataFrame, weight: float,
+          overrides: dict[str, float] | None = None) -> pd.DataFrame:
     """Each player's per-game rates as (projection * W + season * n) / (W + n).
+
+    overrides gives some players their own W, by name_key.
 
     n is the player's games played this season; a player missing from the
     projections keeps his season stats, one without games keeps his
@@ -155,7 +196,8 @@ def blend(projected: pd.DataFrame, season: pd.DataFrame, weight: float) -> pd.Da
         elif a is None or n == 0:
             row = p.to_dict()
         else:
-            row = {c: (p[c] * weight + a[c] * n) / (weight + n) for c in _RATES}
+            w = (overrides or {}).get(key, weight)
+            row = {c: (p[c] * w + a[c] * n) / (w + n) for c in _RATES}
             row["player_name"] = a["player_name"]
             row["games_played"] = p["games_played"]
         row["season_games"] = int(n)
@@ -210,13 +252,14 @@ def _projected_frame(p: pd.DataFrame) -> pd.DataFrame:
     })
 
 
-def pricing_frame(min_games: int | None, weight: float | None = None) -> pd.DataFrame:
+def pricing_frame(min_games: int | None, weight: float | None = None, per_player: bool = False) -> pd.DataFrame:
     """player_stats() in the shape PricingManager.get_pricing_dataframe returns.
 
     min_games applies to the games behind each player's numbers: projected
     games where there's a projection, real games for a player without one.
+    Players' own projection weights apply only with per_player.
     """
-    df = player_stats(weight)
+    df = player_stats(weight, per_player)
     if min_games is not None:
         df = df[df["games_played"] >= min_games]
     return pd.DataFrame({

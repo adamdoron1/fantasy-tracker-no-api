@@ -51,6 +51,17 @@ def is_login_page(final_url: str) -> bool:
     return "login.yahoo.com" in (final_url or "")
 
 
+_SIGN_IN_LINK_RE = re.compile(r">\s*Sign in\s*<")
+
+
+def is_signed_out(html: str) -> bool:
+    """Yahoo served the page to a logged-out visitor: its header shows a "Sign in" link.
+
+    League pages are readable logged out, but lineup changes then bounce to the login page.
+    """
+    return bool(_SIGN_IN_LINK_RE.search(html))
+
+
 def _soup(html: str) -> BeautifulSoup:
     return BeautifulSoup(html, "html.parser")
 

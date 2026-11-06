@@ -12,7 +12,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   DraftUtils (`price_manager.py`); the repo depends on neither. `scraped_league.py`
   mimics the `yahoo_fantasy_api` League methods that code calls.
 - `stats_source.py` gives every feature its per-game player stats: the projection CSV before
-  box scores, then season averages blended with projections by W (`data/settings.json`). It also creates an empty `boxscores` table, since tracker
+  box scores, then season averages blended with projections by W (`data/settings.json`); players in
+  `data/player_weights.json` (Player weights tab) get their own W everywhere except Pricing, which opts in
+  (`per_player`). It also creates an empty `boxscores` table, since tracker
   queries fail if the table is missing.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.

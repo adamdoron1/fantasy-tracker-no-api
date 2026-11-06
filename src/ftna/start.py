@@ -46,9 +46,23 @@ def lan_ip() -> str | None:
         return None
 
 
+def port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
 def main() -> None:
     local_only = "--local-only" in sys.argv
     host = "127.0.0.1" if local_only else "0.0.0.0"
+
+    # A server left over from an earlier run (e.g. its terminal was killed) still holds the port;
+    # starting anyway would leave the app talking to that old server.
+    busy = [p for p in (PORT, FRONTEND_PORT) if port_in_use(p)]
+    if busy:
+        ports = " and ".join(str(p) for p in busy)
+        print(f"Port {ports} is already in use, probably by an earlier ftna-start that is still running.\n"
+              f"Stop it (Ctrl-C in its window), or on macOS: lsof -ti tcp:{busy[0]} | xargs kill", file=sys.stderr)
+        sys.exit(1)
 
     procs = [subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "ftna.main:app", "--reload", "--reload-dir", str(ROOT / "src"),
@@ -74,10 +88,19 @@ def main() -> None:
     def shutdown(*_):
         for p in procs:
             p.terminate()
+        # uvicorn's reloader can hang on terminate once its worker has died, and would then hold
+        # the port with no one serving it: give each a few seconds, then kill it.
+        for p in procs:
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
+    if hasattr(signal, "SIGHUP"):  # terminal window closed (not on Windows)
+        signal.signal(signal.SIGHUP, shutdown)
     for p in procs:
         p.wait()
 

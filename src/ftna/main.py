@@ -49,6 +49,7 @@ class PageResult(BaseModel):
     status: int
     final_url: str
     html: str
+    error: str = ""  # the extension's fetch failed (status 0)
 
 
 def _crawl_reply(job: Job | None) -> dict:
@@ -63,7 +64,7 @@ def crawl_start(body: CrawlStart):
 
 @app.post("/api/crawl/result")
 def crawl_result(body: PageResult):
-    return _crawl_reply(crawl.submit(body.id, body.status, body.final_url, body.html))
+    return _crawl_reply(crawl.submit(body.id, body.status, body.final_url, body.html, body.error))
 
 
 @app.post("/api/crawl/cancel")
@@ -95,8 +96,8 @@ def get_rosters(league_id: str):
 
 
 @app.get("/api/league/{league_id}/projections")
-def get_projections(league_id: str):
-    return services.projections(league_id)
+def get_projections(league_id: str, weight: float | None = None):
+    return services.projections(league_id, None if weight is None else max(0.0, weight))
 
 
 class TradeBody(BaseModel):
@@ -104,11 +105,27 @@ class TradeBody(BaseModel):
     team_b: str
     a_gives: list[str] = []
     b_gives: list[str] = []
+    rosters: dict[str, list[str]] | None = None  # rosters after trades made on the page; None: Yahoo's
+    projection_weight_games: float | None = None  # None: the saved setting
+
+
+class TradeIdeasBody(BaseModel):
+    team: str | None = None  # None: my team
+    max_price_gap: float = 5
+    max_players: int = 1
+    min_player_price: float = 3
+
+
+@app.post("/api/league/{league_id}/trade-ideas")
+def post_trade_ideas(league_id: str, body: TradeIdeasBody):
+    return services.trade_ideas(league_id, body.team, body.max_price_gap, min(max(body.max_players, 1), 2),
+                                body.min_player_price)
 
 
 @app.post("/api/league/{league_id}/trade")
 def post_trade(league_id: str, body: TradeBody):
-    return services.trade(league_id, body.team_a, body.team_b, body.a_gives, body.b_gives)
+    weight = None if body.projection_weight_games is None else max(0.0, body.projection_weight_games)
+    return services.trade(league_id, body.team_a, body.team_b, body.a_gives, body.b_gives, body.rosters, weight)
 
 
 class PickupBody(BaseModel):
@@ -193,18 +210,42 @@ class PricingBody(BaseModel):
     league_id: str | None = None
     free_agents_only: bool = False
     projection_weight_games: float | None = None  # None: the saved setting
+    max_overweight: float = 0.5  # DraftUtils' correlation weighting under a punt; 0 = equal weights
+    per_player_weights: bool = False  # apply the Player weights tab's overrides
 
 
 @app.post("/api/pricing")
 def post_pricing(body: PricingBody):
     return services.pricing(body.punt_categories, body.min_games, body.nteams, body.budget,
-                            body.league_id, body.free_agents_only, body.projection_weight_games)
+                            body.league_id, body.free_agents_only, body.projection_weight_games,
+                            max(0.0, body.max_overweight), body.per_player_weights)
 
 
 # --- NBA data ----------------------------------------------------------------
 
 class StatsSettings(BaseModel):
     projection_weight_games: float
+
+
+class PlayerWeightBody(BaseModel):
+    name: str
+    weight: float = 0
+    note: str = ""
+
+
+@app.get("/api/player-weights")
+def get_player_weights():
+    return services.player_weights()
+
+
+@app.post("/api/player-weights")
+def post_player_weight(body: PlayerWeightBody):
+    return services.set_player_weight(body.name, body.weight, body.note)
+
+
+@app.post("/api/player-weights/remove")
+def post_remove_player_weight(body: PlayerWeightBody):
+    return services.remove_player_weight(body.name)
 
 
 @app.get("/api/settings/stats")

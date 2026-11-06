@@ -4,12 +4,15 @@ Mirrors the tracker's server/app.py and its notebook panels, with
 ScrapedLeague standing in for the Yahoo API.
 """
 import copy
+import itertools
 import threading
 import time
 import traceback
+import warnings
 from datetime import datetime, timedelta
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 from ftna import balance, names, stats_source, store
@@ -19,6 +22,7 @@ from ftna.scraped_league import AllLeaguesPlayers, league_data
 from ftna.stats_source import player_stats, shared
 from ftna.tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
 from ftna.tracker.league_data import YAHOO_TO_STANDARD, LeagueData
+from ftna.tracker.price_manager import get_punt_weights, get_stat_correlation_matrix
 from ftna.tracker.pricing import calculate_total_z, calculate_z_scores, merge_prices_with_stats
 from ftna.tracker.rest_of_season_projector import (
     calculate_projected_standings,
@@ -122,20 +126,28 @@ def rosters(league_id: str) -> dict:
 # --- projections, trades, pickups ------------------------------------------
 
 _player_data_cache: dict[str, tuple] = {}
+_games_cache: dict[str, pd.DataFrame] = {}  # games remaining per end date; the weight doesn't change it
 
 
 def clear_caches() -> None:
     """Forget computed lookups after the player stats change (new data or weight)."""
     _player_data_cache.clear()
+    _games_cache.clear()
 
 
-def _player_data(end_date: str, num_teams: int) -> tuple:
-    """(z, stats, games, replacement) lookups; cached until NBA data is refreshed."""
-    key = f"{end_date}|{num_teams}"
+def _player_data(end_date: str, num_teams: int, weight: float | None = None) -> tuple:
+    """(z, stats, games, replacement) lookups; cached until NBA data is refreshed.
+
+    weight overrides the saved projection weight (see stats_source.player_stats).
+    """
+    if weight is not None and weight == stats_source.projection_weight():
+        weight = None  # same as the saved setting: share its cache entry
+    key = f"{end_date}|{num_teams}|{weight}"
     if key not in _player_data_cache:
-        stats_df = player_stats()
-        games_df = shared.refresh_games_remaining(end_date)
-        z, stats, games = compute_player_data(stats_df, games_df)
+        stats_df = player_stats(weight)
+        if end_date not in _games_cache:
+            _games_cache[end_date] = shared.refresh_games_remaining(end_date)
+        z, stats, games = compute_player_data(stats_df, _games_cache[end_date])
         _player_data_cache[key] = (z, stats, games, compute_replacement_stats(z, stats, num_teams))
     return _player_data_cache[key]
 
@@ -158,10 +170,10 @@ def _current_totals(team_stats: pd.DataFrame, team_name: str) -> dict:
     return totals
 
 
-def _project(ld: LeagueData, team_rosters: dict[str, list[str]]) -> list:
+def _project(ld: LeagueData, team_rosters: dict[str, list[str]], weight: float | None = None) -> list:
     if ld.game_cap is None:
         raise ValueError("The league's max games played wasn't found on its settings page")
-    z, stats, games, replacement = _player_data(ld.end_date, ld.league_info.get("num_teams") or 12)
+    z, stats, games, replacement = _player_data(ld.end_date, ld.league_info.get("num_teams") or 12, weight)
     out = []
     for team_name, roster in team_rosters.items():
         totals = _current_totals(ld.team_stats_df, team_name)
@@ -190,25 +202,40 @@ def _standings_payload(projections: list) -> dict:
     }
 
 
-def projections(league_id: str) -> dict:
+def projections(league_id: str, weight: float | None = None) -> dict:
+    """Rest-of-season projections; weight overrides the saved projection weight."""
     ld = league_data(league_id)
-    return {**_standings_payload(_project(ld, ld.rosters)), "my_team": ld.my_team_name}
+    return {**_standings_payload(_project(ld, ld.rosters, weight)), "my_team": ld.my_team_name}
 
 
-def _before_after(ld: LeagueData, changed: dict[str, list[str]]) -> dict:
+def _before_after(ld: LeagueData, changed: dict[str, list[str]], base: dict[str, list[str]] | None = None,
+                  weight: float | None = None) -> dict:
     return {
-        "before": _standings_payload(_project(ld, ld.rosters)),
-        "after": _standings_payload(_project(ld, changed)),
+        "before": _standings_payload(_project(ld, base or ld.rosters, weight)),
+        "after": _standings_payload(_project(ld, changed, weight)),
         "my_team": ld.my_team_name,
     }
 
 
-def trade(league_id: str, team_a: str, team_b: str, a_gives: list[str], b_gives: list[str]) -> dict:
+def trade(league_id: str, team_a: str, team_b: str, a_gives: list[str], b_gives: list[str],
+          rosters: dict[str, list[str]] | None = None, weight: float | None = None) -> dict:
+    """Projected standings before and after team_a and team_b swap players.
+
+    rosters, if given, replaces the Yahoo rosters as the starting point (trades already made on
+    the page); weight overrides the saved projection weight for this one comparison.
+    """
     ld = league_data(league_id)
-    changed = copy.deepcopy(ld.rosters)
+    base = copy.deepcopy(rosters) if rosters else copy.deepcopy(ld.rosters)
+    for team, gives in ((team_a, a_gives), (team_b, b_gives)):
+        if team not in base:
+            raise ValueError(f"No team named {team!r} in this league")
+        missing = [p for p in gives if p not in base[team]]
+        if missing:
+            raise ValueError(f"{team} doesn't have {', '.join(missing)}")
+    changed = copy.deepcopy(base)
     changed[team_a] = [p for p in changed[team_a] if p not in a_gives] + b_gives
     changed[team_b] = [p for p in changed[team_b] if p not in b_gives] + a_gives
-    return _before_after(ld, changed)
+    return _before_after(ld, changed, base, weight)
 
 
 def pickup(league_id: str, team: str, drops: list[str], adds: list[str]) -> dict:
@@ -216,6 +243,98 @@ def pickup(league_id: str, team: str, drops: list[str], adds: list[str]) -> dict
     changed = copy.deepcopy(ld.rosters)
     changed[team] = [p for p in changed[team] if p not in drops] + adds
     return _before_after(ld, changed)
+
+
+_ROTO_CATS = ["points", "rebounds", "assists", "steals", "blocks", "three_pointers_made",
+              "fg_pct", "ft_pct", "turnovers"]
+
+
+def _roto_points(totals: dict[str, dict[str, float]], team: str) -> float:
+    """A team's total roto points, ranked as calculate_projected_standings ranks them."""
+    n = len(totals)
+    points = 0.0
+    for cat in _ROTO_CATS:
+        mine = totals[team][cat]
+        if cat == "turnovers":
+            better = sum(t[cat] < mine for t in totals.values())
+        else:
+            better = sum(t[cat] > mine for t in totals.values())
+        points += n - better
+    return points
+
+
+def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_players: int,
+                min_player_price: float = 3, limit: int = 40) -> dict:
+    """Trades between team and every other team, swapping 1 (or up to max_players) players
+    each way at nearly the same price, that raise both teams' projected roto points.
+
+    Prices are the Pricing tab's (no punts, no minimum games); a side's price is the sum of
+    its players'. Players priced under min_player_price (waiver-level) aren't traded. Only the two teams' projections change, so each candidate re-projects
+    just those two and re-ranks them against everyone else's unchanged totals.
+    """
+    ld = league_data(league_id)
+    team = team or ld.my_team_name
+    if team not in ld.rosters:
+        raise ValueError(f"No team named {team!r} in this league")
+    if ld.game_cap is None:
+        raise ValueError("The league's max games played wasn't found on its settings page")
+    num_teams = ld.league_info.get("num_teams") or 12
+    z, stats, games, replacement = _player_data(ld.end_date, num_teams)
+
+    stats_df = stats_source.pricing_frame(None)
+    prices_df = shared.pricing_manager.calculate_prices(stats_df, nteams=num_teams, budget=200, use_iterative=True)
+    price = {_normalize_name(n): float(p) for n, p in zip(prices_df["Name"], prices_df["Price"]) if pd.notna(p)}
+
+    current = {t: _current_totals(ld.team_stats_df, t) for t in ld.rosters}
+    current = {t: c for t, c in current.items() if c}
+    if team not in current:
+        raise ValueError(f"{team} isn't on the standings page")
+
+    def project(t: str, roster: list[str]) -> dict[str, float]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # players missing from the stats; the projection notes them
+            return project_rest_of_season(
+                team_name=t, roster=roster, current_totals=current[t], game_cap=ld.game_cap,
+                z_lookup=z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
+            ).projected_totals
+
+    base = {t: project(t, ld.rosters[t]) for t in current}
+    base_points = {t: _roto_points(base, t) for t in current}
+
+    def packages(roster: list[str]) -> list[tuple[tuple[str, ...], float]]:
+        priced = [p for p in roster if price.get(_normalize_name(p), -1) >= min_player_price]
+        out = []
+        for size in range(1, max_players + 1):
+            for combo in itertools.combinations(priced, size):
+                out.append((combo, sum(price[_normalize_name(p)] for p in combo)))
+        return out
+
+    mine = packages(ld.rosters[team])
+    ideas = []
+    for other in current:
+        if other == team:
+            continue
+        theirs = packages(ld.rosters[other])
+        for give, give_price in mine:
+            for get, get_price in theirs:
+                if len(give) != len(get) or abs(give_price - get_price) > max_price_gap:
+                    continue
+                totals = dict(base)
+                totals[team] = project(team, [p for p in ld.rosters[team] if p not in give] + list(get))
+                totals[other] = project(other, [p for p in ld.rosters[other] if p not in get] + list(give))
+                gain = _roto_points(totals, team) - base_points[team]
+                other_gain = _roto_points(totals, other) - base_points[other]
+                if gain > 0 and other_gain > 0:
+                    ideas.append({
+                        "partner": other,
+                        "give": [{"name": p, "price": round(price[_normalize_name(p)], 1)} for p in give],
+                        "get": [{"name": p, "price": round(price[_normalize_name(p)], 1)} for p in get],
+                        "price_gap": round(get_price - give_price, 1),
+                        "gain": gain,
+                        "partner_gain": other_gain,
+                    })
+    ideas.sort(key=lambda i: (-i["gain"], -i["partner_gain"], abs(i["price_gap"])))
+    return {"team": team, "ideas": ideas[:limit], "found": len(ideas)}
 
 
 def _z_lookup(stats_df: pd.DataFrame) -> dict[str, float]:
@@ -258,22 +377,95 @@ def free_agents(league_id: str) -> list[dict]:
 
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
-            league_id: str | None, free_agents_only: bool, projection_weight_games: float | None = None) -> dict:
-    stats_df = stats_source.pricing_frame(min_games, projection_weight_games)
+            league_id: str | None, free_agents_only: bool, projection_weight_games: float | None = None,
+            max_overweight: float = 0.5, per_player_weights: bool = False) -> dict:
+    """Player prices, with each player's z-score and dollar value per category.
+
+    Under a punt, categories are weighted as in DraftUtils: punted ones get no weight, and the others
+    are overweighted by how much they correlate with what was punted, scaled by max_overweight.
+    A category's dollars are its weighted z times the dollars one unit of total z is worth (the slope
+    of price over total z among players above the minimum price), so they can be negative.
+    """
+    stats_df = stats_source.pricing_frame(min_games, projection_weight_games, per_player_weights)
+    punts = punt_categories or []
     prices = shared.pricing_manager.calculate_prices(
-        stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punt_categories or None,
+        stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punts or None,
+        max_overweight=max_overweight,
     )
     merged = merge_prices_with_stats(stats_df, prices)
+    # Each category's z-score (turnovers already flipped, so higher is always better).
+    z_cols = [c for c in prices.columns if c not in ("Name", "Total_Z", "Price")]
+    if punts:
+        # The weights price_players_with_punt_iterative used: correlations from the first, all-player z-scores.
+        corr = get_stat_correlation_matrix(calculate_z_scores(stats_df))
+        weights = get_punt_weights(prices[["Name", *z_cols]], corr, punts, max_overweight)
+    else:
+        weights = {c: 1.0 for c in z_cols}
+    above_min = prices["Price"] > 1
+    per_z = float(np.polyfit(prices.loc[above_min, "Total_Z"], prices.loc[above_min, "Price"], 1)[0])
+    extra = prices[["Name"]].copy()
+    for c in z_cols:
+        extra[f"z_{c}"] = prices[c]
+        extra[f"d_{c}"] = prices[c] * weights.get(c, 0.0) * per_z
+    # Prices are linear in total z, so price = the categories' dollars + one constant (the price
+    # floor less what replacement-level z is worth); it is the same for every player above the floor.
+    base_dollars = float((prices.loc[above_min, "Price"]
+                          - extra.loc[above_min, [f"d_{c}" for c in z_cols]].sum(axis=1)).median())
+    merged = merged.merge(extra, on="Name", how="left")
+    if punts:
+        # The same players priced with no punts, so each punt price can show its change.
+        base = shared.pricing_manager.calculate_prices(stats_df, nteams=nteams, budget=budget, use_iterative=True)
+        base_price = dict(zip(base["Name"], base["Price"]))
+        merged["Price_Change"] = merged["Price"] - merged["Name"].map(base_price)
     # Prices come from the total; show the mean over categories. With punts the total is already a
-    # weighted mean over the kept categories (each weight is divided by their count).
-    merged["Mean_Z"] = merged.pop("Total_Z") / (1 if punt_categories else len(Z_CATS))
+    # weighted mean over the kept categories (the weights sum to 1).
+    merged["Mean_Z"] = merged.pop("Total_Z") / (1 if punts else len(Z_CATS))
     if league_id:
         owners = _owners(league_id)
         merged.insert(1, "Owner", [owners.get(_normalize_name(n), "") for n in merged["Name"]])
         if free_agents_only:
             merged = merged[merged["Owner"] == ""]
     merged = merged.sort_values("Price", ascending=False)
-    return {"players": records(merged), "converged": prices.attrs.get("converged")}
+    return {
+        "players": records(merged), "converged": prices.attrs.get("converged"),
+        "weights": {c: round(float(w), 3) for c, w in weights.items()}, "dollars_per_z": round(per_z, 2),
+        "base_dollars": round(base_dollars, 2),
+    }
+
+
+# --- per-player projection weights --------------------------------------------
+
+def player_weights() -> dict:
+    """The players with their own projection weight, plus every player name for picking one.
+
+    projection_share is how much of a player's per-game numbers come from his projection:
+    W / (W + games played this season), with his own W and with the default one.
+    """
+    default = stats_source.projection_weight()
+    played = {}
+    if stats_source.has_boxscores():
+        season = shared.get_aggregated_stats()
+        played = {stats_source.name_key(n): int(g) for n, g in zip(season["player_name"], season["games_played"])}
+    share = lambda w, n: 1.0 if w + n == 0 else w / (w + n)
+    players = []
+    for key, p in sorted(stats_source.player_weights().items(), key=lambda kv: kv[1]["name"]):
+        n = played.get(key, 0)
+        players.append({**p, "season_games": n, "projection_share": share(p["weight"], n),
+                        "default_share": share(default, n)})
+    names = sorted(set(player_stats(per_player=False)["player_name"]))
+    return {"players": players, "default_weight": default, "names": names}
+
+
+def set_player_weight(name: str, weight: float, note: str) -> dict:
+    stats_source.set_player_weight(name, weight, note)
+    clear_caches()
+    return player_weights()
+
+
+def remove_player_weight(name: str) -> dict:
+    stats_source.remove_player_weight(name)
+    clear_caches()
+    return player_weights()
 
 
 # --- schedule planner --------------------------------------------------------
@@ -383,7 +575,7 @@ class DataJob:
                 self._say(f"{step}: failed: {e}")
                 traceback.print_exc()
         stats_source.invalidate()
-        _player_data_cache.clear()
+        clear_caches()
         self.step = ""
         self.state = "failed" if failed else "done"
 

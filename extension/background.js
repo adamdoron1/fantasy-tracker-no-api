@@ -27,25 +27,49 @@ function send(port, msg) {
 }
 
 async function api(path, body) {
-  const r = await fetch(`${API}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
-  });
+  let r;
+  try {
+    r = await fetch(`${API}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+  } catch (e) {
+    throw new Error(`backend unreachable for ${path} (${e.message})`);
+  }
   if (!r.ok) throw new Error(`backend answered ${r.status} for ${path}`);
   return r.json();
 }
 
 // A GET, or for a lineup change the form POST Yahoo's "Save Changes" sends.
+// Yahoo sometimes redirects through other hosts (login.yahoo.com, guce.yahoo.com)
+// to refresh cookies; without a host permission for them fetch fails with
+// "Failed to fetch", hence *.yahoo.com in the manifest. If the POST fails anyway,
+// the backend reads the team page back to check.
+// A network error is reported as status 0 too, so one page can't end the run.
+// A failed GET is tried once more, after a pause.
 async function download(job) {
+  const page = await downloadOnce(job);
+  if (page.error && job.method !== "POST") {
+    await sleep(3000);
+    return downloadOnce(job);
+  }
+  return page;
+}
+
+async function downloadOnce(job) {
   const init = { credentials: "include" };
   if (job.method === "POST") {
     init.method = "POST";
     init.headers = { "Content-Type": "application/x-www-form-urlencoded" };
     init.body = job.body;
   }
-  const r = await fetch(job.url, init);
-  return { status: r.status, final_url: r.url, html: await r.text() };
+  try {
+    const r = await fetch(job.url, init);
+    return { status: r.status, final_url: r.url, html: await r.text() };
+  } catch (e) {
+    return { status: 0, final_url: job.url, html: "", error: String(e) };
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

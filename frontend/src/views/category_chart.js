@@ -44,8 +44,11 @@ function placeLabels(items) {
 
 // rows: [{Team, ...}]; cats: [[key, label]]; value(row, key) and fmt(key, v) give the shown numbers.
 // highlight: teams drawn bold. before(row, key), if given, returns a team's earlier value (or undefined);
-// where it differs, a dashed line marks where the team was.
-export function categoryChart(rows, cats, { value, fmt, highlight = [], before }) {
+// where it differs, a dashed line marks where the team was. points(row, key) gives the roto points
+// shown on hover.
+export function categoryChart(rows, cats, {
+  value, fmt, highlight = [], before, points = (r, key) => r[`${key}_roto`], title = "Projected value per category",
+}) {
   const width = cats.length * COL_W;
   const height = TOP + PLOT_H + BOTTOM;
   // Colours follow the team name, not the order, so a team keeps its colour when the ranking changes.
@@ -53,7 +56,7 @@ export function categoryChart(rows, cats, { value, fmt, highlight = [], before }
   const color = Object.fromEntries(teams.map((t, i) => [t, `var(--team-${(i % 12) + 1})`]));
   const strong = new Set(highlight);
   const svg = s("svg", { class: "catchart", width, height, viewBox: `0 0 ${width} ${height}`, role: "img" });
-  svg.append(s("title", {}, "Projected value per category, lowest team at the bottom, highest at the top"));
+  svg.append(s("title", {}, `${title}, lowest team at the bottom, highest at the top`));
 
   cats.forEach(([key, label], c) => {
     const x0 = c * COL_W;
@@ -95,7 +98,7 @@ export function categoryChart(rows, cats, { value, fmt, highlight = [], before }
       const text = `${short(team)} ${fmt(key, it.v)}`;
       const prior = was(it.row) === undefined ? "" : `, was ${fmt(key, was(it.row))}`;
       g.append(
-        s("title", {}, `${team}\n${label}: ${fmt(key, it.v)}${prior} (${it.row[`${key}_roto`]} roto pts)`),
+        s("title", {}, `${team}\n${label}: ${fmt(key, it.v)}${prior} (${points(it.row, key)} roto pts)`),
         s("rect", { class: "backing", x: x0 + 4, y: it.labelY - 10, width: textWidth(text, strong.has(team)) + 17, height: 12, rx: 2 }),
         s("circle", { cx: x0 + 10, cy: it.labelY - 4, r: 3.5, fill: color[team] }),
         s("text", { x: x0 + 17, y: it.labelY }, text),
