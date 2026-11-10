@@ -1,4 +1,4 @@
-import { get, post } from "../api.js";
+import { post } from "../api.js";
 import { h, load } from "../dom.js";
 import { table } from "../table.js";
 import { zStyle } from "./shared.js";
@@ -23,6 +23,9 @@ function setView(v) {
   }
 }
 
+// Lowercase without accents, so "doncic" finds Dončić.
+const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
 const signed = (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
 
 // The nine category columns in the chosen view. Cells are always coloured by the category's z-score;
@@ -40,11 +43,9 @@ export async function render(el, { leagueId }) {
   const punts = new Set();
   const minGames = h("input", { type: "number", min: 0, value: 5, class: "narrow" });
   const freeOnly = h("input", { type: "checkbox" });
-  // Starts at the saved blend (NBA data tab); changing it here only affects these prices.
-  const settings = await get("/api/settings/stats").catch(() => null);
-  const weight = h("input", { type: "number", min: 0, step: 1, value: settings?.projection_weight_games ?? 10, class: "narrow" });
   const overweight = h("input", { type: "number", min: 0, step: 0.1, value: 0.5, class: "narrow" });
   const perPlayer = h("input", { type: "checkbox" });
+  const search = h("input", { type: "search", placeholder: "Search player", oninput: () => draw() });
   const out = h("div");
   let view = getView();
   let res = null;
@@ -65,11 +66,16 @@ export async function render(el, { leagueId }) {
         : "Per-game stats.";
     out.replaceChildren(
       h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, note)),
-      table(res.players, [
+      table(res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))), [
         { key: "Rank", label: "#", fmt: "int", cls: "num" },
         { key: "Name", label: "Player" },
         { key: "Owner" },
         { key: "Price", fmt: "dec1", cls: "num strong" },
+        {
+          key: "Season_Price", label: "Season $", cls: "num",
+          fmt: (v) => (v < 0 ? `-${(-v).toFixed(1)}` : v.toFixed(1)),
+          style: (r) => (r.Season_Price < 0 ? "color: var(--error)" : ""),
+        },
         ...(punted.size ? [{
           key: "Price_Change", label: "vs no punt", cls: "num",
           render: (r) => (r.Price_Change == null ? "—" : signed(r.Price_Change)),
@@ -89,7 +95,6 @@ export async function render(el, { leagueId }) {
         min_games: Number(minGames.value) || null,
         league_id: leagueId,
         free_agents_only: freeOnly.checked,
-        projection_weight_games: Math.max(0, Number(weight.value) || 0),
         max_overweight: Math.max(0, Number(overweight.value) || 0),
         per_player_weights: perPlayer.checked,
       }),
@@ -112,8 +117,6 @@ export async function render(el, { leagueId }) {
       }),
       h("label", { class: "inline" }, "Min games ", minGames),
       h("label", { class: "inline" }, freeOnly, "Free agents only"),
-      h("label", { class: "inline", title: "How many games each player's projection counts as when blended with his season averages; 0 = season stats only" },
-        "Projection counts as ", weight, " games"),
       h("label", { class: "inline", title: "Give the players on the Player weights tab their own projection weight, as projections and trades do" },
         perPlayer, "Use player weights"),
       h("label", {
@@ -123,6 +126,7 @@ export async function render(el, { leagueId }) {
           + "0 = every kept category weighs the same.",
       }, "Correlation weight ", overweight),
       h("button", { onclick: run }, "Calculate"),
+      search,
     ),
     out,
   );

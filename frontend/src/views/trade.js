@@ -25,14 +25,12 @@ export async function render(el, { leagueId }) {
   const origin = Object.fromEntries(names.flatMap((t) => yahoo[t].map((n) => [n, t])));
   let rosters = structuredClone(yahoo);
   let made = []; // ["A gives x, y to B for z", ...]
+  let history = []; // [{rosters, baseline}] before each trade made, for Undo
   let baseline = projections; // what the chart shows with no trade analyzed: projections of `rosters`
   const madeOut = h("div");
   const label = (team) => (n) => (origin[n] && origin[n] !== team
     ? h("span", {}, n, h("span", { class: "muted small" }, ` (from ${origin[n]})`)) : n);
 
-  // Starts at the saved blend (NBA data tab); changing it here only affects this analyzer.
-  const settings = await get("/api/settings/stats").catch(() => null);
-  const weight = h("input", { type: "number", min: 0, step: 1, value: settings?.projection_weight_games ?? 10, class: "narrow" });
 
   function side(i) {
     const box = h("div", { class: "card" });
@@ -82,6 +80,31 @@ export async function render(el, { leagueId }) {
     );
   }
 
+  // With no trade analyzed: each team's projected roto points (with the trades made here, if any).
+  function showCurrent() {
+    const rows = baseline.standings.map((r) => {
+      const row = { Team: r.Team, total: r.Total_Roto };
+      for (const [key] of CATS) row[key] = r[`${key}_roto`];
+      return row;
+    });
+    result.replaceChildren(
+      h("p", { class: "muted small" }, (made.length ? "Projected roto points with the trades made below" : "Current projected roto points")
+        + "; analyze a trade to see the change."),
+      table(rows, [
+        { key: "Team" },
+        { key: "total", label: "Roto", fmt: "dec1", cls: "num strong" },
+        ...CATS.map(([key, lbl]) => ({ key, label: lbl, fmt: "dec1", cls: "num" })),
+      ], { highlight: (r) => r.Team === data.my_team }),
+    );
+  }
+
+  // Back to no analyzed trade (the analyzer's rosters are unchanged by analyzing).
+  function clearTrade() {
+    trade = null;
+    showCurrent();
+    drawChart();
+  }
+
   async function analyze() {
     const [aGives, bGives] = [pickers[0].selected(), pickers[1].selected()];
     if (sides[0] === sides[1]) return result.replaceChildren(message("Pick two different teams.", "error"));
@@ -90,7 +113,6 @@ export async function render(el, { leagueId }) {
       post(`/api/league/${leagueId}/trade`, {
         team_a: sides[0], team_b: sides[1], a_gives: aGives, b_gives: bGives,
         rosters: made.length ? rosters : null,
-        projection_weight_games: Math.max(0, Number(weight.value) || 0),
       }),
     );
     if (res) {
@@ -100,8 +122,10 @@ export async function render(el, { leagueId }) {
         h("p", { class: "muted small" }, "Projected roto points before and after the trade"
           + (made.length ? " (before = with the trades already made below)" : "") + "; category columns show the change."),
         compareTable(res, sides),
-        h("button", { onclick: makeTrade, title: "Move the players between the two teams' lists; later trades start from there" },
-          "Make this trade"),
+        h("div", { class: "controls" },
+          h("button", { onclick: makeTrade, title: "Move the players between the two teams' lists; later trades start from there" },
+            "Make this trade"),
+          h("button", { class: "secondary", onclick: clearTrade, title: "Back to the standings without this trade" }, "Clear")),
       );
     }
   }
@@ -110,6 +134,7 @@ export async function render(el, { leagueId }) {
   function makeTrade() {
     const { teams: [a, b], aGives, bGives, base } = trade;
     if (base !== rosters) return; // already made (or rosters changed since)
+    history.push({ rosters, baseline });
     rosters = structuredClone(rosters);
     rosters[a] = rosters[a].filter((n) => !aGives.includes(n)).concat(bGives);
     rosters[b] = rosters[b].filter((n) => !bGives.includes(n)).concat(aGives);
@@ -117,7 +142,17 @@ export async function render(el, { leagueId }) {
     made.push(`${a} gives ${aGives.join(", ") || "nothing"} to ${b} for ${bGives.join(", ") || "nothing"}`);
     trade = null;
     refills.forEach((f) => f());
-    result.replaceChildren();
+    showCurrent();
+    drawChart();
+    drawMade();
+  }
+
+  function undoTrade() {
+    ({ rosters, baseline } = history.pop());
+    made.pop();
+    trade = null;
+    refills.forEach((f) => f());
+    showCurrent();
     drawChart();
     drawMade();
   }
@@ -127,16 +162,19 @@ export async function render(el, { leagueId }) {
       h("div", { class: "card" },
         h("strong", {}, `Trades made here (not on Yahoo): ${made.length}`),
         h("ol", {}, made.map((m) => h("li", {}, m))),
-        h("button", { class: "secondary", onclick: () => {
-          rosters = structuredClone(yahoo);
-          baseline = projections;
-          made = [];
-          trade = null;
-          refills.forEach((f) => f());
-          result.replaceChildren();
-          drawChart();
-          drawMade();
-        } }, "Reset to Yahoo rosters")),
+        h("div", { class: "controls" },
+          h("button", { class: "secondary", onclick: undoTrade }, "Undo last trade"),
+          h("button", { class: "secondary", onclick: () => {
+            rosters = structuredClone(yahoo);
+            baseline = projections;
+            made = [];
+            history = [];
+            trade = null;
+            refills.forEach((f) => f());
+            showCurrent();
+            drawChart();
+            drawMade();
+          } }, "Reset to Yahoo rosters"))),
     ] : []));
   }
 
@@ -153,6 +191,7 @@ export async function render(el, { leagueId }) {
       max_price_gap: Math.max(0, Number(gap.value) || 0),
       max_players: Number(size.value),
       min_player_price: Math.max(0, Number(minPrice.value) || 0),
+      rosters: made.length ? rosters : null,
     }));
     if (!res) return;
     if (!res.ideas.length) return ideasOut.replaceChildren(message("No trade within that price gap helps both teams."));
@@ -182,7 +221,8 @@ export async function render(el, { leagueId }) {
   el.replaceChildren(
     h("div", { class: "view-head" }, h("h2", {}, "Trade ideas")),
     h("p", { class: "muted small" },
-      "Trades whose sides are within a price gap (Pricing tab prices, no punts) and that raise both teams' projected roto points."),
+      "Trades whose sides are within a price gap (Pricing tab prices, no punts) and that raise both teams' projected roto points. "
+      + "They start from the trades made in the analyzer below, if any."),
     h("div", { class: "controls" },
       h("label", { class: "inline" }, "For ", ideaTeam),
       size,
@@ -191,14 +231,12 @@ export async function render(el, { leagueId }) {
       h("button", { onclick: findIdeas }, "Find trades")),
     ideasOut,
     h("div", { class: "view-head" }, h("h2", {}, "Trade analyzer")),
-    h("div", { class: "controls" },
-      h("label", { class: "inline", title: "How many games each player's projection counts as when blended with his season averages; 0 = season stats only" },
-        "Projection counts as ", weight, " games")),
     madeOut,
     h("div", { class: "two-col" }, side(0), side(1)),
     h("button", { onclick: analyze }, "Analyze trade"),
     result,
     chart,
   );
+  showCurrent();
   drawChart();
 }

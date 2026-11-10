@@ -11,6 +11,7 @@ so every player moves toward his own numbers as his sample grows. W = 0 uses
 season stats only. Percentages are blended through makes and attempts.
 """
 import json
+import threading
 from pathlib import Path
 
 import duckdb
@@ -25,6 +26,7 @@ shared = SharedDataStore(db_path=DB_PATH, config_path=AGGREGATION_CONFIG_PATH)
 
 _tracker_player_team_mapping = games_remaining.get_player_team_mapping
 _has_boxscores: bool | None = None
+_has_boxscores_lock = threading.Lock()
 _projections: pd.DataFrame | None = None
 _projected_stats: pd.DataFrame | None = None
 _blended: tuple | None = None  # (season stats frame, weight, per-player weights, blended frame)
@@ -120,16 +122,20 @@ def ensure_boxscores_table() -> None:
 def has_boxscores() -> bool:
     """Cached; call invalidate() after loading new box scores."""
     global _has_boxscores
-    if _has_boxscores is None:
-        _has_boxscores = False
-        if Path(DB_PATH).exists():
-            con = duckdb.connect(DB_PATH, read_only=True)
-            try:
-                if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'boxscores'").fetchone():
-                    _has_boxscores = con.execute("SELECT count(*) FROM boxscores").fetchone()[0] > 0
-            finally:
-                con.close()
-    return _has_boxscores
+    # Requests run on several threads: the answer is stored only once it's known, or a request
+    # arriving mid-check would see False and project from the projections alone.
+    with _has_boxscores_lock:
+        if _has_boxscores is None:
+            found = False
+            if Path(DB_PATH).exists():
+                con = duckdb.connect(DB_PATH, read_only=True)
+                try:
+                    if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'boxscores'").fetchone():
+                        found = con.execute("SELECT count(*) FROM boxscores").fetchone()[0] > 0
+                finally:
+                    con.close()
+            _has_boxscores = found
+        return _has_boxscores
 
 
 def invalidate() -> None:

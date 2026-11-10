@@ -92,7 +92,10 @@ input.narrow { width: 70px; }
   flex-wrap: wrap;
 }
 .brand { font-weight: 700; }
-.source { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.source { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.freshness { font-size: 13px; font-weight: 600; }
+.freshness.stale { color: var(--error); }
+.freshness.fresh { color: var(--ok); }
 .top select { min-width: 0; max-width: 100%; flex: 1 1 200px; }
 .refresh { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .refresh button { white-space: nowrap; }

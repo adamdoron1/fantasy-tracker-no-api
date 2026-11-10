@@ -1,6 +1,6 @@
 import "./style.css";
 import { get, post } from "./api.js";
-import { showStatsSource } from "./source.js";
+import { setupWeight, showFreshness, showStatsSource } from "./source.js";
 import { detectExtension, onExtensionMessage, startRefresh } from "./extension.js";
 import * as standings from "./views/standings.js";
 import * as teamz from "./views/teamz.js";
@@ -102,6 +102,7 @@ async function loadLeagues() {
   );
   select.disabled = !state.leagues.length;
   $("refresh-league").disabled = !state.leagueId;
+  showFreshness(state.leagues);
 }
 
 $("league").onchange = (e) => {
@@ -142,6 +143,7 @@ async function pollNba() {
   if (failures.length) notice(`NBA data refresh: ${failures.join(" · ")}`, "error");
   else notice(`NBA data refreshed: ${s.log.filter((l) => !l.endsWith("started")).map((l) => l.slice(9)).join(" · ")}`, "ok");
   showStatsSource();
+  showFreshness(state.leagues);
   render();
 }
 
@@ -185,8 +187,9 @@ onExtensionMessage(async (msg) => {
 });
 
 drawTabs();
-showStatsSource();
+setupWeight(() => render()); // the projection weight is one saved setting: redraw the open tab with it
 await loadLeagues();
+setInterval(() => showFreshness(state.leagues), 5 * 60 * 1000); // turns red again after midnight
 render();
 // A refresh started before this page loaded: show its progress.
 if ((await get("/api/data/status").catch(() => null))?.state === "running") {

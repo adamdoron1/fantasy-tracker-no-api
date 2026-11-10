@@ -4,6 +4,7 @@ Mirrors the tracker's server/app.py and its notebook panels, with
 ScrapedLeague standing in for the Yahoo API.
 """
 import copy
+import json
 import itertools
 import threading
 import time
@@ -16,14 +17,16 @@ import numpy as np
 import pandas as pd
 
 from ftna import balance, names, stats_source, store
-from ftna.config import DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
+from ftna.config import DATA_DIR, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
 from ftna.crawl import ET, crawl
 from ftna.scraped_league import AllLeaguesPlayers, league_data
 from ftna.stats_source import player_stats, shared
 from ftna.tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
 from ftna.tracker.league_data import YAHOO_TO_STANDARD, LeagueData
 from ftna.tracker.price_manager import get_punt_weights, get_stat_correlation_matrix
-from ftna.tracker.pricing import calculate_total_z, calculate_z_scores, merge_prices_with_stats
+from ftna.tracker.pricing import (
+    calculate_total_z, calculate_z_scores, merge_prices_with_stats, price_players_iterative,
+)
 from ftna.tracker.rest_of_season_projector import (
     calculate_projected_standings,
     compute_player_data,
@@ -264,28 +267,34 @@ def _roto_points(totals: dict[str, dict[str, float]], team: str) -> float:
 
 
 def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_players: int,
-                min_player_price: float = 3, limit: int = 40) -> dict:
+                min_player_price: float = 3, limit: int = 40, rosters: dict[str, list[str]] | None = None,
+                weight: float | None = None) -> dict:
     """Trades between team and every other team, swapping 1 (or up to max_players) players
     each way at nearly the same price, that raise both teams' projected roto points.
 
     Prices are the Pricing tab's (no punts, no minimum games); a side's price is the sum of
     its players'. Players priced under min_player_price (waiver-level) aren't traded. Only the two teams' projections change, so each candidate re-projects
     just those two and re-ranks them against everyone else's unchanged totals.
+
+    weight overrides the saved projection weight for both the projections and the prices, and the
+    prices use the Player weights tab's per-player weights, as the projections do. rosters are the
+    rosters after trades made on the page (None: Yahoo's).
     """
     ld = league_data(league_id)
     team = team or ld.my_team_name
-    if team not in ld.rosters:
+    team_rosters = rosters or ld.rosters
+    if team not in team_rosters:
         raise ValueError(f"No team named {team!r} in this league")
     if ld.game_cap is None:
         raise ValueError("The league's max games played wasn't found on its settings page")
     num_teams = ld.league_info.get("num_teams") or 12
-    z, stats, games, replacement = _player_data(ld.end_date, num_teams)
+    z, stats, games, replacement = _player_data(ld.end_date, num_teams, weight)
 
-    stats_df = stats_source.pricing_frame(None)
+    stats_df = stats_source.pricing_frame(None, weight, per_player=True)
     prices_df = shared.pricing_manager.calculate_prices(stats_df, nteams=num_teams, budget=200, use_iterative=True)
     price = {_normalize_name(n): float(p) for n, p in zip(prices_df["Name"], prices_df["Price"]) if pd.notna(p)}
 
-    current = {t: _current_totals(ld.team_stats_df, t) for t in ld.rosters}
+    current = {t: _current_totals(ld.team_stats_df, t) for t in team_rosters}
     current = {t: c for t, c in current.items() if c}
     if team not in current:
         raise ValueError(f"{team} isn't on the standings page")
@@ -298,7 +307,7 @@ def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_play
                 z_lookup=z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
             ).projected_totals
 
-    base = {t: project(t, ld.rosters[t]) for t in current}
+    base = {t: project(t, team_rosters[t]) for t in current}
     base_points = {t: _roto_points(base, t) for t in current}
 
     def packages(roster: list[str]) -> list[tuple[tuple[str, ...], float]]:
@@ -309,19 +318,19 @@ def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_play
                 out.append((combo, sum(price[_normalize_name(p)] for p in combo)))
         return out
 
-    mine = packages(ld.rosters[team])
+    mine = packages(team_rosters[team])
     ideas = []
     for other in current:
         if other == team:
             continue
-        theirs = packages(ld.rosters[other])
+        theirs = packages(team_rosters[other])
         for give, give_price in mine:
             for get, get_price in theirs:
                 if len(give) != len(get) or abs(give_price - get_price) > max_price_gap:
                     continue
                 totals = dict(base)
-                totals[team] = project(team, [p for p in ld.rosters[team] if p not in give] + list(get))
-                totals[other] = project(other, [p for p in ld.rosters[other] if p not in get] + list(give))
+                totals[team] = project(team, [p for p in team_rosters[team] if p not in give] + list(get))
+                totals[other] = project(other, [p for p in team_rosters[other] if p not in get] + list(give))
                 gain = _roto_points(totals, team) - base_points[team]
                 other_gain = _roto_points(totals, other) - base_points[other]
                 if gain > 0 and other_gain > 0:
@@ -425,12 +434,46 @@ def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: in
         merged.insert(1, "Owner", [owners.get(_normalize_name(n), "") for n in merged["Name"]])
         if free_agents_only:
             merged = merged[merged["Owner"] == ""]
+    # What each player has been worth so far on season stats alone (Lineup tab's Season $), for comparison.
+    season = season_prices(nteams, budget)
+    merged["Season_Price"] = [season.get(_normalize_name(n)) for n in merged["Name"]]
     merged = merged.sort_values("Price", ascending=False)
     return {
         "players": records(merged), "converged": prices.attrs.get("converged"),
         "weights": {c: round(float(w), 3) for c, w in weights.items()}, "dollars_per_z": round(per_z, 2),
         "base_dollars": round(base_dollars, 2),
     }
+
+
+def season_prices(num_teams: int = 12, budget: int = 200, cheap_rounds: int = 3, min_games: int = 5) -> dict[str, float]:
+    """What each player has been worth so far, from his season averages only (no projection, no
+    player weights), by normalized name.
+
+    Total z is the Pricing tab's (z against the top num_teams * 10 players). Price is linear in it:
+    the (num_teams * 10)th player is exactly $1 and the top num_teams * 10 add up to the league's
+    money minus the $1 players of the last cheap_rounds rounds (12 teams: 2400 - 36). Everyone
+    below follows the same line, so it goes under $1 and negative. Only players with min_games
+    games set the ranking; players with fewer still get a price from the line.
+    """
+    frame = stats_source.pricing_frame(None, 0, per_player=False)
+    n = num_teams * 10
+    pool = frame[frame["g"] >= min_games].reset_index(drop=True)
+    if len(pool) < n:
+        return {}
+    z = price_players_iterative(pool, n_sample=n)  # sorted by Total_Z, best first
+    top = z["Total_Z"].head(n).to_numpy()
+    floor = top[-1]
+    money = num_teams * (budget - cheap_rounds)
+    per_z = (money - n) / float((top - floor).sum())  # each top player: $1 + per_z * (z - floor)
+    out = {_normalize_name(name): 1 + per_z * (tz - floor) for name, tz in zip(z["Name"], z["Total_Z"])}
+    # Players under min_games: their z against the same distribution, on the same line.
+    few = frame[frame["g"] < min_games].reset_index(drop=True)
+    if len(few):
+        sample = pool[pool["Name"].isin(z["Name"].head(n))]
+        few_z = calculate_total_z(calculate_z_scores(few, sample))
+        for name, tz in zip(few["Name"], few_z):
+            out.setdefault(_normalize_name(name), 1 + per_z * (tz - floor))
+    return {k: round(float(v), 1) for k, v in out.items()}
 
 
 # --- per-player projection weights --------------------------------------------
@@ -535,6 +578,29 @@ def schedule(league_id: str) -> dict:
 
 # --- NBA data refresh (box scores, schedule, injuries) ----------------------
 
+_NBA_REFRESHED_PATH = DATA_DIR / "nba_refreshed.json"
+NBA_STEPS = ["schedule", "boxscores", "injuries"]
+
+
+def nba_refreshed_at() -> str | None:
+    """When every NBA data step last succeeded (local time, ISO), for the header's "updated today".
+
+    Before the first such run is recorded, the injury refresh's time stands in for it.
+    """
+    try:
+        return json.loads(_NBA_REFRESHED_PATH.read_text())["at"]
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        con = duckdb.connect(DB_PATH, read_only=True)
+        try:
+            return con.execute("SELECT max(fetched_at) FROM player_injuries").fetchall()[0][0]
+        finally:
+            con.close()
+    except duckdb.Error:
+        return None
+
+
 class DataJob:
     """Runs the slow NBA data refreshes in a background thread."""
 
@@ -576,6 +642,8 @@ class DataJob:
                 traceback.print_exc()
         stats_source.invalidate()
         clear_caches()
+        if not failed and set(NBA_STEPS) <= set(steps):
+            _NBA_REFRESHED_PATH.write_text(json.dumps({"at": datetime.now().isoformat(timespec="seconds")}))
         self.step = ""
         self.state = "failed" if failed else "done"
 

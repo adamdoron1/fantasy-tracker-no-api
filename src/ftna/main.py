@@ -9,9 +9,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import matchup, services, stats_source, store
+from ftna import matchup, names, services, stats_source, store
 from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
+from ftna.tracker.rest_of_season_projector import _normalize_name
 
 log = logging.getLogger("ftna")
 stats_source.ensure_boxscores_table()
@@ -114,12 +115,14 @@ class TradeIdeasBody(BaseModel):
     max_price_gap: float = 5
     max_players: int = 1
     min_player_price: float = 3
+    rosters: dict[str, list[str]] | None = None  # rosters after trades made on the page; None: Yahoo's
+    projection_weight_games: float | None = None  # None: the saved setting
 
 
 @app.post("/api/league/{league_id}/trade-ideas")
 def post_trade_ideas(league_id: str, body: TradeIdeasBody):
     return services.trade_ideas(league_id, body.team, body.max_price_gap, min(max(body.max_players, 1), 2),
-                                body.min_player_price)
+                                body.min_player_price, rosters=body.rosters, weight=body.projection_weight_games)
 
 
 @app.post("/api/league/{league_id}/trade")
@@ -161,11 +164,15 @@ def get_lineup(league_id: str):
         raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
     team_id = league["my_team_id"]
     form = crawl.lineups.get((league_id, team_id))
+    players = form and form["players"]
+    if players:
+        prices = services.season_prices(len(league.get("teams", {})) or 12)
+        players = [{**p, "season_price": prices.get(_normalize_name(names.to_stats_name(p["name"])))} for p in players]
     return {
         "team_id": team_id,
         "team_name": league.get("teams", {}).get(team_id, {}).get("name"),
         "date": form and form["date"],
-        "players": form and form["players"],
+        "players": players,
     }
 
 
@@ -273,7 +280,8 @@ def data_refresh(body: DataRefresh):
 @app.get("/api/data/status")
 def data_status():
     job = services.data_job
-    return {"state": job.state, "step": job.step, "log": job.log[-50:], "stats_source": stats_source.describe()}
+    return {"state": job.state, "step": job.step, "log": job.log[-50:], "stats_source": stats_source.describe(),
+            "refreshed_at": services.nba_refreshed_at()}
 
 
 dist = ROOT / "frontend" / "dist"
