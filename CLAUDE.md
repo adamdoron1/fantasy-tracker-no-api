@@ -24,6 +24,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   30 s (chrome.alarms) to download a Yahoo Players search per check and to run triggered changes, which go
   through the crawl as a lineup job with `watch` (moves worked out from the lineup as read: `crawl.watch_moves`).
   Game start times come from ESPN's scoreboard.
+  Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
+  starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.
 - DuckDB 2: `register()`/`unregister()` fail while a query result on the same connection is only

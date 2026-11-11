@@ -64,6 +64,18 @@ def watch_moves(form: dict, watch: dict) -> dict[str, str]:
     return moves
 
 
+INACTIVE_SLOTS = {"BN", "IL", "IL+", "NA"}
+OUT_STATUSES = {"O", "INJ", "SUSP", "NA", "IR", "IR+"}
+
+
+def bench_out_moves(form: dict, only: list[str] | None = None) -> dict[str, str]:
+    """Auto-bench: starters Yahoo marks Out who have a game that hasn't started yet go to BN.
+    With ``only``, just those players (the ones seen turning Out)."""
+    return {p["player_id"]: "BN" for p in form["players"]
+            if p["slot"] not in INACTIVE_SLOTS and not p["locked"] and p.get("opponent")
+            and p.get("status") in OUT_STATUSES and (only is None or p["player_id"] in only)}
+
+
 @dataclass
 class CrawlState:
     state: str = "idle"  # idle | running | done | failed
@@ -223,7 +235,12 @@ class Crawl:
         self.day_reads[(job.league_id, job.team_id, form["date"])] = {
             "form": form, "max_games": yp.parse_max_games(html),
         }
-        if job.watch:
+        if job.watch and job.watch.get("bench_out"):
+            job.moves = bench_out_moves(form, job.watch.get("only") or [])
+            if not job.moves:
+                self._lineup_result(job, "read", "nobody to bench any more (status changed back, or moved already)")
+                return
+        elif job.watch:
             try:
                 job.moves = watch_moves(form, job.watch)
             except ValueError as e:

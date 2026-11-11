@@ -114,6 +114,22 @@ def remove_watcher(watch_id: str):
     return watch.remove(watch_id)
 
 
+class AutobenchBody(BaseModel):
+    enabled: bool
+    every_min: float = 3
+    excluded: list[str] = []  # league ids left out
+
+
+@app.get("/api/autobench")
+def get_autobench():
+    return watch.autobench()
+
+
+@app.post("/api/autobench")
+def set_autobench(body: AutobenchBody):
+    return watch.set_autobench(body.enabled, body.every_min, body.excluded)
+
+
 @app.post("/api/watch/poll")
 def watch_poll():
     """The extension's 30-second poll: pages to check and lineup changes to make."""
