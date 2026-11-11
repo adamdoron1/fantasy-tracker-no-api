@@ -13,6 +13,7 @@ import * as lineup from "./views/lineup.js";
 import * as matchup from "./views/matchup.js";
 import * as data from "./views/data.js";
 import * as playerWeights from "./views/player_weights.js";
+import * as watchers from "./views/watchers.js";
 
 const VIEWS = [
   { id: "standings", label: "Standings", view: standings },
@@ -24,6 +25,7 @@ const VIEWS = [
   { id: "schedule", label: "Schedule", view: schedule },
   { id: "lineup", label: "Lineup", view: lineup },
   { id: "matchup", label: "Matchup", view: matchup },
+  { id: "watchers", label: "Watchers", view: watchers },
   { id: "weights", label: "Player weights", view: playerWeights, global: true },
   { id: "data", label: "NBA data", view: data, global: true },
 ];

@@ -30,10 +30,38 @@ class Job:
     method: str = "GET"
     body: str = ""  # form-encoded, for POST
     moves: dict[str, str] = field(default_factory=dict)  # lineup jobs: player_id -> slot
+    # A watcher's change, worked out from the lineup as read: {player_id, slot, bench_id ("" = whoever is there)}
+    watch: dict | None = None
 
 
 _SIGNED_OUT = ("Yahoo sent the extension's pages logged out, so lineups can't be changed. Log in to Yahoo "
                "in the Chrome profile the extension is installed in, then try again.")
+
+
+def watch_moves(form: dict, watch: dict) -> dict[str, str]:
+    """A watcher's moves on the lineup as it is now: its player into the spot chosen.
+
+    The spot is a position plus who held it when the watcher was made (bench_id, "" = it was
+    empty). If that player still holds it he goes to the bench; if it was empty and a spot of that
+    position is still empty, nobody moves out. If the lineup changed since (he moved, or the empty
+    spot was filled), an empty spot of the position is used if there is one; otherwise nothing is
+    sent, rather than benching someone the watcher wasn't set up to bench. Empty if he's already there.
+    """
+    by_id = {p["player_id"]: p for p in form["players"]}
+    me = by_id.get(watch["player_id"])
+    if me is None:
+        raise ValueError("the player isn't on the roster any more")
+    slot = watch["slot"]
+    if me["slot"] == slot:
+        return {}
+    moves = {me["player_id"]: slot}
+    out = by_id.get(watch.get("bench_id") or "")
+    if out is not None and out["slot"] == slot and out["player_id"] != me["player_id"]:
+        moves[out["player_id"]] = "BN"
+    elif slot not in form.get("empty", []):
+        who = f"{out['name']} isn't in {slot} any more" if out else f"the empty {slot} spot was filled"
+        raise ValueError(f"{who} and no {slot} spot is empty, so nobody was benched")
+    return moves
 
 
 @dataclass
@@ -91,7 +119,7 @@ class Crawl:
                 for lu in lineups:
                     self._add(yp.team_url(lu["league_id"], lu["team_id"], lu.get("date") or None), "lineup_read",
                               league_id=lu["league_id"], team_id=lu["team_id"], date=lu.get("date") or "",
-                              moves=dict(lu.get("moves") or {}))
+                              moves=dict(lu.get("moves") or {}), watch=lu.get("watch"))
             else:
                 self.status = CrawlState(state="running", message="Finding your leagues", started_at=time.time())
                 self._add(yp.home_url(), "home")
@@ -195,6 +223,15 @@ class Crawl:
         self.day_reads[(job.league_id, job.team_id, form["date"])] = {
             "form": form, "max_games": yp.parse_max_games(html),
         }
+        if job.watch:
+            try:
+                job.moves = watch_moves(form, job.watch)
+            except ValueError as e:
+                self._lineup_result(job, "failed", f"nothing sent to Yahoo: {e}")
+                return
+            if not job.moves:
+                self._lineup_result(job, "changed", "the player was already in that slot")
+                return
         if not job.moves:
             self._lineup_result(job, "read", f"read lineup for {form['date']}")
             return

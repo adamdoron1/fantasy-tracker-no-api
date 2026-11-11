@@ -20,6 +20,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
+- Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every
+  30 s (chrome.alarms) to download a Yahoo Players search per check and to run triggered changes, which go
+  through the crawl as a lineup job with `watch` (moves worked out from the lineup as read: `crawl.watch_moves`).
+  Game start times come from ESPN's scoreboard.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.
 - DuckDB 2: `register()`/`unregister()` fail while a query result on the same connection is only

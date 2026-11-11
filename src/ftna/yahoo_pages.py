@@ -47,6 +47,25 @@ def team_url(league_id: str, team_id: str, date: str | None = None) -> str:
     return f"{YAHOO_BASE}/nba/{league_id}/{team_id}"
 
 
+# Yahoo's ids for the NBA teams, as its Players page filter ("eteam=ET_14") uses them.
+NBA_TEAM_IDS = {
+    "ATL": 1, "BOS": 2, "NOP": 3, "CHI": 4, "CLE": 5, "DAL": 6, "DEN": 7, "DET": 8, "GSW": 9, "HOU": 10,
+    "IND": 11, "LAC": 12, "LAL": 13, "MIA": 14, "MIL": 15, "MIN": 16, "BKN": 17, "NYK": 18, "ORL": 19,
+    "PHI": 20, "PHX": 21, "POR": 22, "SAC": 23, "SAS": 24, "OKC": 25, "UTA": 26, "WAS": 27, "TOR": 28,
+    "MEM": 29, "CHA": 30,
+}
+
+
+def team_players_url(league_id: str, nba_team: str) -> str:
+    """The league's Players page filtered to one NBA team: all its players, rostered or not, on one
+    page, with Yahoo's status mark (O, INJ, GTD, ...) in the same name cell as on a team page.
+    (The page ignores a "search" parameter; its search box posts elsewhere.)"""
+    # The parameters Yahoo's own filter form sends. No "count": it's the first row of a page (paging),
+    # and a team's 15-20 players fit on the first page of 25.
+    return (f"{YAHOO_BASE}/nba/{league_id}/players?status=ALL&eteam=ET_{NBA_TEAM_IDS[nba_team]}"
+            "&fteam=NONE&pos=P&myteam=0&sort=AR&sdir=1")
+
+
 def is_login_page(final_url: str) -> bool:
     return "login.yahoo.com" in (final_url or "")
 
@@ -335,7 +354,20 @@ def parse_lineup_form(html: str) -> dict | None:
         p["nba_team"] = info.get("editorial_team_abbr", "")
         p["status"] = info.get("status", "")
     date = next((v for n, v in fields if n == "date"), "")
-    return {"action": form.get("action", ""), "date": date, "fields": fields, "players": players}
+    return {"action": form.get("action", ""), "date": date, "fields": fields, "players": players,
+            "empty": _empty_slots(form)}
+
+
+def _empty_slots(form: Tag) -> list[str]:
+    """Starting spots with nobody in them: Yahoo shows each as a row with its position and "(Empty)"."""
+    out = []
+    for tr in form.find_all("tr"):
+        cells = [_text(c) for c in tr.find_all("td")]
+        if any(c == "(Empty)" for c in cells[:4]):
+            slot = next((c for c in cells[:2] if c in SLOTS), "")
+            if slot:
+                out.append(slot)
+    return out
 
 
 def _player_row(form: Tag, player_id: str) -> Tag | None:

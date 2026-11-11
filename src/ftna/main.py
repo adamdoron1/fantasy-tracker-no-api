@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import matchup, names, services, stats_source, store
+from ftna import matchup, names, services, stats_source, store, watch
 from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
 from ftna.tracker.rest_of_season_projector import _normalize_name
@@ -17,6 +17,7 @@ from ftna.tracker.rest_of_season_projector import _normalize_name
 log = logging.getLogger("ftna")
 stats_source.ensure_boxscores_table()
 app = FastAPI(title="Fantasy tracker (no API)")
+watch.start()  # lineup watchers check in the background
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -36,6 +37,7 @@ class LineupRequest(BaseModel):
     team_id: str
     date: str | None = None  # YYYY-MM-DD; today if omitted
     moves: dict[str, str] = {}  # player_id -> slot; empty just reads the lineup
+    watch: dict | None = None  # a watcher's change, worked out from the lineup as read (crawl.watch_moves)
 
 
 class CrawlStart(BaseModel):
@@ -66,6 +68,77 @@ def crawl_start(body: CrawlStart):
 @app.post("/api/crawl/result")
 def crawl_result(body: PageResult):
     return _crawl_reply(crawl.submit(body.id, body.status, body.final_url, body.html, body.error))
+
+
+class WatcherBody(BaseModel):
+    league_id: str
+    team_id: str
+    date: str  # YYYY-MM-DD, the game day (ET)
+    player_id: str  # my player to move in
+    player_name: str
+    nba_team: str
+    slot: str
+    bench_id: str = ""  # who goes to the bench; "" = whoever is in the slot
+    bench_name: str = ""
+    trigger_name: str  # the player whose status is watched (any NBA player)
+    trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
+    trigger: str = "out"  # out | out_or_gtd
+    every_min: float = 2
+
+
+class WatchPage(BaseModel):
+    id: str
+    status: int
+    html: str = ""
+    error: str = ""
+
+
+class WatchTest(BaseModel):
+    league_id: str
+    name: str
+    nba_team: str
+
+
+@app.get("/api/watchers")
+def get_watchers():
+    return watch.watchers()
+
+
+@app.post("/api/watchers")
+def add_watcher(body: WatcherBody):
+    return watch.add(body.model_dump())
+
+
+@app.post("/api/watchers/{watch_id}/remove")
+def remove_watcher(watch_id: str):
+    return watch.remove(watch_id)
+
+
+@app.post("/api/watch/poll")
+def watch_poll():
+    """The extension's 30-second poll: pages to check and lineup changes to make."""
+    return watch.poll()
+
+
+@app.post("/api/watch/page")
+def watch_page(body: WatchPage):
+    watch.page(body.id, body.status, body.html, body.error)
+    return {"ok": True}
+
+
+@app.post("/api/watch/test")
+def watch_test(body: WatchTest):
+    return {"id": watch.test(body.league_id, body.name, body.nba_team)}
+
+
+@app.get("/api/watch/player-teams")
+def watch_player_teams():
+    return watch.player_teams()
+
+
+@app.get("/api/watch/test/{test_id}")
+def watch_test_result(test_id: str):
+    return watch.test_result(test_id)
 
 
 @app.post("/api/crawl/cancel")
@@ -173,6 +246,7 @@ def get_lineup(league_id: str):
         "team_name": league.get("teams", {}).get(team_id, {}).get("name"),
         "date": form and form["date"],
         "players": players,
+        "empty": form and form.get("empty", []),  # starting spots with nobody in them
     }
 
 

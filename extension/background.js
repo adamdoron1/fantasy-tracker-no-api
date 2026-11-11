@@ -1,7 +1,9 @@
 // Downloads Yahoo pages for the tracker backend, and sends lineup changes.
 //
 // The backend decides which page comes next (or which form to post); this
-// worker only fetches it.
+// worker only fetches it. Every 30 s it also asks the backend whether a lineup
+// watcher needs a Yahoo page checked or a lineup changed, so watchers work with
+// no app tab open (Chrome has to be running).
 // Fetches from here carry the browser's Yahoo cookies thanks to the host
 // permission, so no Yahoo tab needs to be open. The app page keeps a port
 // open to this worker during a refresh, which also keeps the worker awake.
@@ -18,7 +20,33 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 });
 
+// Lineup watchers: wake every 30 s (also after Chrome restarts) and ask the backend for work.
+chrome.alarms.create("ftna-watch", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "ftna-watch") watchPoll();
+});
+
+let polling = false;
+
+async function watchPoll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const work = await api("/api/watch/poll");
+    for (const f of work.fetches || []) {
+      const page = await download({ url: f.url });
+      await api("/api/watch/page", { id: f.id, status: page.status, html: page.html, error: page.error || "" });
+    }
+    if (work.lineups?.length && !running) await refresh(null, { lineups: work.lineups, history: false });
+  } catch {
+    // backend not running: try again at the next alarm
+  } finally {
+    polling = false;
+  }
+}
+
 function send(port, msg) {
+  if (!port) return; // a watcher's run: no app tab to tell
   try {
     port.postMessage(msg);
   } catch {
