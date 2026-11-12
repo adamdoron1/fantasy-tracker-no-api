@@ -3,16 +3,21 @@
 leagues/<league_id>.json   settings, teams, rosters and stat totals
 do_not_roster.json         per league, players the lineup planner always benches
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
+standings_history/<league_id>.json  a roto league's standings, one snapshot per day
 raw/                       the last copy of each downloaded page, for fixing parsers
 """
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from ftna.config import DATA_DIR
 
 LEAGUES_DIR = DATA_DIR / "leagues"
 LINEUPS_DIR = DATA_DIR / "lineups"
 RAW_DIR = DATA_DIR / "raw"
+HISTORY_DIR = DATA_DIR / "standings_history"
+_ET = ZoneInfo("America/New_York")
 
 
 def _write_json(path: Path, data) -> None:
@@ -48,6 +53,36 @@ def load_lineup(league_id: str, team_id: str, date: str) -> list[dict] | None:
 
 def save_lineup(league_id: str, team_id: str, date: str, players: list[dict]) -> None:
     _write_json(_lineup_path(league_id, team_id, date), players)
+
+
+def load_standings_history(league_id: str) -> dict[str, dict]:
+    """{day: {"at", "teams": {team_id: {"name", "stats", "points"}}}}, as read from Yahoo."""
+    path = HISTORY_DIR / f"{league_id}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save_standings_snapshot(league: dict, at: datetime | None = None) -> None:
+    """Keep the league's standings as read now, one snapshot per day.
+
+    The day turns at 3am New York time, like the app's "data up to date" check. Per day the latest
+    read before noon ET wins (standings through the previous night's games); a read after noon,
+    which may include that day's games in progress, is kept only if there's no morning one.
+    """
+    if not league.get("team_stats") or not league.get("team_points"):
+        return
+    at = (at or datetime.now(_ET)).astimezone(_ET)
+    day = (at - timedelta(hours=3)).date().isoformat()
+    history = load_standings_history(league["league_id"])
+    old = history.get(day)
+    morning = lambda t: 3 <= datetime.fromisoformat(t).astimezone(_ET).hour < 12  # noqa: E731
+    if old and morning(old["at"]) and not morning(at.isoformat()):
+        return
+    history[day] = {"at": at.isoformat(timespec="seconds"), "teams": {
+        row["team_id"]: {"name": row.get("Team", ""),
+                         "stats": {k: v for k, v in row.items() if k not in ("team_id", "Team")},
+                         "points": league["team_points"].get(row["team_id"], {})}
+        for row in league["team_stats"]}}
+    _write_json(HISTORY_DIR / f"{league['league_id']}.json", dict(sorted(history.items())))
 
 
 def save_raw(name: str, html: str) -> None:

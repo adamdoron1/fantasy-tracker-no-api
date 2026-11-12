@@ -176,6 +176,11 @@ def get_leagues():
     return services.leagues()
 
 
+@app.get("/api/league/{league_id}/standings-history")
+def get_standings_history(league_id: str):
+    return services.standings_history(league_id)
+
+
 @app.get("/api/league/{league_id}/standings")
 def get_standings(league_id: str, per_game: bool = False):
     return services.standings(league_id, per_game)

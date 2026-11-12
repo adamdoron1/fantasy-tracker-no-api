@@ -14,9 +14,11 @@ import * as matchup from "./views/matchup.js";
 import * as data from "./views/data.js";
 import * as playerWeights from "./views/player_weights.js";
 import * as watchers from "./views/watchers.js";
+import * as trends from "./views/trends.js";
 
 const VIEWS = [
   { id: "standings", label: "Standings", view: standings },
+  { id: "trends", label: "Trends", view: trends },
   { id: "teamz", label: "Team z", view: teamz },
   { id: "projections", label: "Projections", view: projections },
   { id: "trade", label: "Trade", view: trade },

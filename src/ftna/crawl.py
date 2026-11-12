@@ -364,6 +364,7 @@ class Crawl:
         league["team_stats"] = parsed["stats"]
         league["team_points"] = parsed["points"]
         store.save_league(league)
+        store.save_standings_snapshot(league)  # the Trends tab's history
 
     def _on_team(self, job: Job, html: str) -> None:
         league = store.load_league(job.league_id)

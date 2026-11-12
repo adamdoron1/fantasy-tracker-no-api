@@ -181,3 +181,18 @@ table.compact th, table.compact td { padding: 4px 10px; }
 .catchart rect.hit { fill: transparent; }
 .catchart g.team { transition: opacity 0.15s; }
 .catchart.focusing g.team:not(.focus) { opacity: 0.15; }
+
+/* Trends tab */
+.trend-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 12px; }
+.trend { margin: 0; }
+.trend h3 { margin: 0 0 4px; }
+.trendchart { display: block; width: 100%; height: auto; font-size: 10px; font-variant-numeric: tabular-nums; }
+.trendchart line.grid { stroke: var(--border); }
+.trendchart text.tick { fill: var(--muted); }
+.trendchart g.team { color: var(--c); }
+.trendchart g.team polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
+.trendchart g.team circle { fill: currentColor; }
+.trendchart g.team.mine polyline { stroke-width: 3.5; }
+.trendchart g.team:hover polyline { stroke-width: 4; }
+.trend-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; font-size: 13px; }
+.trend-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }

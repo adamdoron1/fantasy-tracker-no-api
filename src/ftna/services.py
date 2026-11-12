@@ -19,7 +19,7 @@ import pandas as pd
 from ftna import balance, names, stats_source, store
 from ftna.config import DATA_DIR, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
 from ftna.crawl import ET, crawl
-from ftna.scraped_league import AllLeaguesPlayers, league_data
+from ftna.scraped_league import AllLeaguesPlayers, _number, league_data
 from ftna.stats_source import player_stats, shared
 from ftna.tracker.injury_tracker import load_injuries_from_db, refresh_injury_data_from_bbm
 from ftna.tracker.league_data import YAHOO_TO_STANDARD, LeagueData
@@ -113,6 +113,27 @@ def standings(league_id: str, per_game: bool = False) -> dict:
     source = ("mixed" if per_game else "yahoo") if has_yahoo else "computed"
     return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap,
             "points_source": source, "per_game": per_game}
+
+
+def standings_history(league_id: str) -> dict:
+    """Every saved daily standings snapshot, as numbers, for the Trends tab."""
+    league = store.load_league(league_id) or {}
+    history = store.load_standings_history(league_id)
+    cats = [c for c in STANDINGS_CATS if any(c in t["stats"] for snap in history.values() for t in snap["teams"].values())]
+    names = {tid: t.get("name", tid) for tid, t in league.get("teams", {}).items()}
+    teams: dict[str, dict] = {}
+    for day, snap in history.items():
+        for tid, t in snap["teams"].items():
+            team = teams.setdefault(tid, {"team_id": tid, "name": names.get(tid) or t["name"], "days": {}})
+            team["days"][day] = {
+                "gp": _number(t["stats"]["GP"]) if t["stats"].get("GP") not in (None, "") else None,
+                "stats": {c: _number(t["stats"][c]) for c in cats if t["stats"].get(c) not in (None, "", "-")},
+                "points": {k: float(v) for k, v in t["points"].items() if v is not None},
+            }
+    my = league.get("my_team_id")
+    return {"dates": list(history), "categories": cats, "counting": sorted(COUNTING_CATS),
+            "my_team": names.get(my), "teams": sorted(teams.values(), key=lambda t: t["name"].lower()),
+            "taken_at": {d: s["at"] for d, s in history.items()}}
 
 
 def _load_league(league_id: str) -> dict | None:

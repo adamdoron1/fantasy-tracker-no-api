@@ -28,6 +28,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
+- Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,
+  `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.
 - DuckDB 2: `register()`/`unregister()` fail while a query result on the same connection is only
