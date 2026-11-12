@@ -16,6 +16,7 @@ Watchers are saved in data/watchers.json (auto-bench in data/autobench.json), so
 while the backend runs, and the change only goes through while Chrome (with the extension) is open.
 """
 import json
+import re
 import threading
 import time
 import uuid
@@ -23,6 +24,7 @@ from datetime import datetime, timedelta
 
 import duckdb
 import requests
+from bs4 import BeautifulSoup
 
 from ftna import store, yahoo_pages as yp
 from ftna.config import DATA_DIR, DB_PATH
@@ -38,6 +40,12 @@ TRIGGERS = {
     "out": {"O", "INJ", "SUSP", "NA", "IR", "IR+"},
     "out_or_gtd": {"O", "INJ", "SUSP", "NA", "IR", "IR+", "GTD", "DTD", "Q", "D"},
 }
+# Triggers read from BasketballMonster's starting lineups instead of Yahoo: they fire only once
+# the team's lineup there is verified (confirmed by the team, ~30 min before tip-off).
+LINEUP_TRIGGERS = {"starts": "is in the verified starting lineup", "not_starting": "isn't in the verified starting lineup"}
+BBM_URL = "https://basketballmonster.com/nbalineups.aspx"
+_BBM_TO_YAHOO = {"NOR": "NOP", "PHO": "PHX"}
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 FETCH_RETRY_S = 90  # ask the extension again if a page it was given hasn't come back by then
 ACTIVE = ("watching", "triggered", "sending")
 TICK_S = 20
@@ -88,6 +96,74 @@ def yahoo_status(html: str, name: str) -> str | None:
     return None
 
 
+def _name_key(name: str) -> str:
+    """Name for matching across sites: no accents, periods or suffixes ("Kelly Oubre Jr." = "Kelly Oubre")."""
+    words = _normalize_name(name).replace(",", "").split()
+    while len(words) > 2 and words[-1] in _SUFFIXES:
+        words.pop()
+    return " ".join(words)
+
+
+def parse_bbm_lineups(html: str) -> dict[str, dict]:
+    """BasketballMonster's lineups page: {team (Yahoo's abbreviation): {"verified", "starters", "game"}}.
+
+    Each game is a table.datatable: a header row ("TOR @ PHI 7:00 PM ET in 8.4h ..."), a row with
+    the two teams (away, "@ home"), then one row per position with each team's starter. A starter's
+    cell has class "verified" once the team has confirmed its lineup; until then it's projected.
+    """
+    out = {}
+    for table in BeautifulSoup(html, "html.parser").select("table.datatable"):
+        heads = table.select("thead tr")
+        if len(heads) < 2:
+            continue
+        game = " ".join(heads[0].get_text(" ", strip=True).split())
+        # "TOR", "@ PHI", or with the score once played ("PHO 125")
+        teams = [(re.findall(r"[A-Z]{2,4}", c.get_text(" ", strip=True)) or [""])[0] for c in heads[1].find_all("th")[1:3]]
+        cols = [{"verified": True, "starters": [], "game": game} for _ in teams]
+        for tr in table.find_all("tr"):
+            cells = tr.find_all("td")
+            if len(cells) < 3:
+                continue
+            for col, td in zip(cols, cells[1:3]):
+                link = td.find("a")
+                if link:
+                    col["starters"].append(link.get_text(strip=True))
+                col["verified"] &= "verified" in (td.get("class") or [])
+        for team, col in zip(teams, cols):
+            col["verified"] &= len(col["starters"]) == 5
+            out[_BBM_TO_YAHOO.get(team, team)] = col
+    return out
+
+
+def bbm_lineups(max_age: float = 60) -> dict[str, dict]:
+    """Today's lineups from BasketballMonster (public page, no login), shared by every watcher."""
+    hit = _cache.get(BBM_URL)
+    if hit and time.time() - hit[0] < max_age:
+        return hit[1]
+    r = requests.get(BBM_URL, timeout=20, headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"})
+    r.raise_for_status()
+    (DATA_DIR / "raw" / "bbm_lineups.html").write_text(r.text, encoding="utf-8")
+    data = parse_bbm_lineups(r.text)
+    _cache[BBM_URL] = (time.time(), data)
+    return data
+
+
+def lineup_status(name: str, team: str, lineups: dict[str, dict]) -> tuple[bool | None, str]:
+    """(whether he starts, or None if the team's lineup isn't verified yet; a description)."""
+    t = lineups.get(team)
+    if t is None:
+        return None, f"{team} isn't on BasketballMonster's lineups page (no game today?)"
+    starts = _name_key(name) in {_name_key(n) for n in t["starters"]}
+    kind = "verified" if t["verified"] else "projected"
+    text = f"{kind}: {'starting' if starts else 'not starting'} ({', '.join(t['starters'])})"
+    return (starts if t["verified"] else None), text
+
+
+def describe(w: dict) -> str:
+    return f"{w['trigger_name']} {LINEUP_TRIGGERS.get(w['trigger']) or 'is ruled out'}"
+
+
 def game_start(nba_team: str, date: str) -> tuple[datetime | None, str]:
     """When the team's game on the date (ET) starts and ESPN's state for it (pre / in / post)."""
     data = _get_json(SCOREBOARD_URL.format(date.replace("-", "")), 300)
@@ -131,7 +207,7 @@ def watchers() -> list[dict]:
 def add(w: dict) -> list[dict]:
     """w: league_id, team_id, date, player_id, player_name, nba_team, slot, bench_id, bench_name,
     trigger_name, trigger_team, trigger (out | out_or_gtd), every_min."""
-    if w["trigger"] not in TRIGGERS:
+    if w["trigger"] not in TRIGGERS and w["trigger"] not in LINEUP_TRIGGERS:
         raise ValueError(f"Unknown trigger {w['trigger']!r}")
     if w.get("trigger_team") not in yp.NBA_TEAM_IDS:
         raise ValueError(f"Pick {w['trigger_name']}'s NBA team")
@@ -140,6 +216,13 @@ def add(w: dict) -> list[dict]:
         raise ValueError(f"{w['player_name']} ({w['nba_team']}) has no game on {w['date']}")
     if state != "pre":
         raise ValueError(f"{w['player_name']}'s game on {w['date']} has already started")
+    if w["trigger"] in LINEUP_TRIGGERS:
+        b_start, _ = game_start(w["trigger_team"], w["date"])
+        if b_start is None:
+            raise ValueError(f"{w['trigger_team']} has no game on {w['date']}")
+        if b_start > start:
+            raise ValueError(f"{w['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
+                             f"({b_start.astimezone(ET):%H:%M} ET), after {w['player_name']}'s game starts")
     with _lock:
         new = {**w, "id": uuid.uuid4().hex[:8], "state": "watching", "created": _now(),
                "game_start": start.isoformat(), "next_check": 0, "log": []}
@@ -337,13 +420,17 @@ def _ab_poll(busy_leagues: set[str], may_send: bool) -> tuple[list[dict], list[d
 _tests: dict[str, dict] = {}
 
 
-def test(league_id: str, name: str, nba_team: str) -> str:
-    """Queue a one-off Yahoo lookup of a player's status (no watcher, no lineup change); returns its id."""
+def test(league_id: str, name: str, nba_team: str, trigger: str = "out") -> str:
+    """Queue a one-off lookup of a player's status (no watcher, no lineup change); returns its id.
+    Yahoo lookups go through the extension; a starting-lineup one is answered right away."""
     if nba_team not in yp.NBA_TEAM_IDS:
         raise ValueError(f"Pick {name}'s NBA team")
     test_id = "test-" + uuid.uuid4().hex[:8]
+    result = None
+    if trigger in LINEUP_TRIGGERS:
+        result = "BasketballMonster: " + lineup_status(name, nba_team, bbm_lineups(max_age=0))[1]
     with _lock:
-        _tests[test_id] = {"league_id": league_id, "name": name, "team": nba_team, "sent": 0, "result": None}
+        _tests[test_id] = {"league_id": league_id, "name": name, "team": nba_team, "sent": 0, "result": result}
     return test_id
 
 
@@ -424,14 +511,46 @@ def _follow_run(w: dict) -> None:
         _log(w, result["message"])
 
 
+def _check_lineup(w: dict, lineups: dict | Exception) -> None:
+    """A starting-lineup watcher's check, on the BasketballMonster page read for this tick."""
+    w["checked"] = _now()
+    if w["date"] != _today():  # the page only has today's games
+        w["last_status"] = f"waiting for {w['date']}"
+        return
+    if isinstance(lineups, Exception):
+        _log(w, f"BasketballMonster check failed: {lineups}; trying again")
+        return
+    starts, text = lineup_status(w["trigger_name"], w["trigger_team"], lineups)
+    w["last_status"] = text
+    if starts is None:
+        return
+    if starts == (w["trigger"] == "starts"):
+        w["state"] = "triggered"
+        _log(w, f"BasketballMonster's verified lineup: {describe(w)}; "
+                + (f"benching {w['player_name']}" if w["slot"] == "BN" else f"moving {w['player_name']} to {w['slot']}"))
+    # otherwise keep watching until the game starts: a verified lineup can still change (late scratch)
+
+
 def _tick() -> None:
+    due = lambda w: (w["state"] == "watching" and w["trigger"] in LINEUP_TRIGGERS  # noqa: E731
+                     and time.time() >= w.get("next_check", 0))
+    lineups: dict | Exception = {}
+    if any(due(w) for w in watchers()):  # download outside the lock: other requests wait on it
+        try:
+            lineups = bbm_lineups()
+        except Exception as e:
+            lineups = e
     with _lock:
         changed = False
         for w in _load():
             try:
                 if w["state"] == "watching" and datetime.now(ET) >= datetime.fromisoformat(w["game_start"]):
                     w["state"] = "expired"
-                    _log(w, f"{w['player_name']}'s game started; {w['trigger_name']} wasn't ruled out, nothing changed")
+                    _log(w, f"{w['player_name']}'s game started; {describe(w)} didn't happen, nothing changed")
+                    changed = True
+                elif due(w):
+                    w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
+                    _check_lineup(w, lineups)
                     changed = True
                 elif w["state"] == "watching" and time.time() >= w.get("next_check", 0):
                     w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)

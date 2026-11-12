@@ -82,7 +82,7 @@ class WatcherBody(BaseModel):
     bench_name: str = ""
     trigger_name: str  # the player whose status is watched (any NBA player)
     trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
-    trigger: str = "out"  # out | out_or_gtd
+    trigger: str = "out"  # out | out_or_gtd (Yahoo status) | starts | not_starting (verified lineup)
     every_min: float = 2
 
 
@@ -97,6 +97,7 @@ class WatchTest(BaseModel):
     league_id: str
     name: str
     nba_team: str
+    trigger: str = "out"
 
 
 @app.get("/api/watchers")
@@ -144,7 +145,7 @@ def watch_page(body: WatchPage):
 
 @app.post("/api/watch/test")
 def watch_test(body: WatchTest):
-    return {"id": watch.test(body.league_id, body.name, body.nba_team)}
+    return {"id": watch.test(body.league_id, body.name, body.nba_team, body.trigger)}
 
 
 @app.get("/api/watch/player-teams")

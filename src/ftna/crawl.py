@@ -54,6 +54,8 @@ def watch_moves(form: dict, watch: dict) -> dict[str, str]:
     slot = watch["slot"]
     if me["slot"] == slot:
         return {}
+    if slot == "BN":  # the watcher's action is benching him
+        return {me["player_id"]: "BN"}
     moves = {me["player_id"]: slot}
     out = by_id.get(watch.get("bench_id") or "")
     if out is not None and out["slot"] == slot and out["player_id"] != me["player_id"]:

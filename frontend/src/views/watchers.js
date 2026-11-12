@@ -12,7 +12,13 @@ const STATES = {
   failed: "Failed",
   expired: "Ended: game started",
 };
-const TRIGGERS = [["out", "Out (O, INJ, SUSP, NA)"], ["out_or_gtd", "Out or questionable (Q, D, GTD, DTD)"]];
+const TRIGGERS = [
+  ["out", "Out on Yahoo (O, INJ, SUSP, NA)"],
+  ["out_or_gtd", "Out or questionable on Yahoo (Q, D, GTD, DTD)"],
+  ["not_starting", "not in the verified starting lineup (BasketballMonster)"],
+  ["starts", "in the verified starting lineup (BasketballMonster)"],
+];
+const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_starting: "isn't starting (verified)", starts: "is starting (verified)" };
 
 const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 
@@ -36,6 +42,10 @@ export async function render(el, { leagueId, league }) {
   const listBox = h("div");
   const abBox = h("div");
 
+  const intro2 = h("p", { class: "muted small" },
+    "Starting-lineup conditions read BasketballMonster's lineups page (no Yahoo needed for the check). They act only "
+    + "once that team's lineup there is verified, which teams announce about 30 minutes before tip-off; a projected "
+    + "lineup never triggers anything. Pick \"the bench\" as the spot to bench your player instead.");
   const intro = h("p", { class: "muted small" },
     "A watcher looks a player up on Yahoo every few minutes (the league's Players page for his NBA team, so he "
     + "doesn't have to be on any roster). As soon as Yahoo shows him with the chosen status, it moves your player "
@@ -68,9 +78,10 @@ export async function render(el, { leagueId, league }) {
     const fillSpots = () => {
       const p = movable.find((x) => x.player_id === player.value);
       const ok = spots.filter((sp) => p?.options.includes(sp.slot) && sp.holder?.player_id !== p.player_id);
-      spot.replaceChildren(...(ok.length ? ok.map((sp) => h("option", { value: spots.indexOf(sp) },
-        sp.holder ? `${sp.slot} · ${sp.holder.name} → bench${sp.holder.locked ? " (locked!)" : ""}` : `${sp.slot} · empty`))
-        : [h("option", { value: "" }, "no starting spot he can play")]));
+      spot.replaceChildren(...ok.map((sp) => h("option", { value: spots.indexOf(sp) },
+        sp.holder ? `${sp.slot} · ${sp.holder.name} → bench${sp.holder.locked ? " (locked!)" : ""}` : `${sp.slot} · empty`)),
+        ...(p && p.slot !== "BN" ? [h("option", { value: "BN" }, "the bench (BN)")] : []));
+      if (!spot.options.length) spot.append(h("option", { value: "" }, "no starting spot he can play"));
     };
     player.onchange = fillSpots;
     fillSpots();
@@ -89,8 +100,14 @@ export async function render(el, { leagueId, league }) {
     async function testLookup() {
       if (!trigger.value.trim()) return;
       if (!triggerTeam.value) return (testOut.textContent = "Pick his NBA team.");
-      testOut.textContent = "Asking the extension to look him up on Yahoo (up to 30 s)…";
-      const { id } = await post("/api/watch/test", { league_id: leagueId, name: trigger.value.trim(), nba_team: triggerTeam.value });
+      testOut.textContent = ["starts", "not_starting"].includes(kind.value)
+        ? "Reading BasketballMonster's lineups…" : "Asking the extension to look him up on Yahoo (up to 30 s)…";
+      let id;
+      try {
+        ({ id } = await post("/api/watch/test", { league_id: leagueId, name: trigger.value.trim(), nba_team: triggerTeam.value, trigger: kind.value }));
+      } catch (e) {
+        return (testOut.textContent = e.message);
+      }
       const poll = async () => {
         const r = await get(`/api/watch/test/${id}`).catch(() => null);
         if (r?.result) testOut.textContent = r.result;
@@ -101,9 +118,10 @@ export async function render(el, { leagueId, league }) {
 
     async function add() {
       const p = movable.find((x) => x.player_id === player.value);
-      const sp = spots[Number(spot.value)];
+      const sp = spot.value === "BN" ? { slot: "BN", holder: null } : spots[Number(spot.value)];
       if (!trigger.value.trim()) return status.replaceChildren(message("Name the player to watch.", "error"));
       if (spot.value === "" || !sp) return status.replaceChildren(message("Pick the spot to put him in.", "error"));
+      if (sp.slot === "BN") sp.holder = null;
       try {
         await post("/api/watchers", {
           league_id: leagueId, team_id: lineup.team_id, date: date.value,
@@ -126,7 +144,7 @@ export async function render(el, { leagueId, league }) {
       h("div", { class: "controls" }, "on ", date, h("label", { class: "inline" }, " checking every ", every, " minutes")),
       h("div", { class: "controls" },
         h("button", { onclick: add }, "Add watcher"),
-        h("button", { class: "secondary", onclick: testLookup, title: "Look the player up on Yahoo once, without a watcher" }, "Check him on Yahoo"),
+        h("button", { class: "secondary", onclick: testLookup, title: "Look the player up once (Yahoo or BasketballMonster, by the condition), without a watcher" }, "Check him now"),
         testOut),
       h("p", { class: "muted small" }, `Players and slots as last read from Yahoo for ${lineup.date}`
         + ((lineup.empty || []).length ? `; empty spots then: ${lineup.empty.join(", ")}.` : ".")));
@@ -187,10 +205,11 @@ export async function render(el, { leagueId, league }) {
     listBox.replaceChildren(rows.length ? table(rows.slice().reverse(), [
       { key: "league_id", label: "League", render: (w) => leagueName[w.league_id] || w.league_id },
       { key: "date", label: "Day" },
-      { key: "trigger_name", label: "When", render: (w) => `${w.trigger_name} (${w.trigger_team || "?"}) is ${w.trigger === "out" ? "out" : "out / questionable"}` },
-      { key: "player_name", label: "Move", render: (w) => `${w.player_name} → ${w.slot}${w.bench_name ? ` (bench ${w.bench_name})` : " (empty spot)"}` },
+      { key: "trigger_name", label: "When", render: (w) => `${w.trigger_name} (${w.trigger_team || "?"}) ${WHEN[w.trigger] || w.trigger}` },
+      { key: "player_name", label: "Move", render: (w) => (w.slot === "BN" ? `${w.player_name} → bench`
+        : `${w.player_name} → ${w.slot}${w.bench_name ? ` (bench ${w.bench_name})` : " (empty spot)"}`) },
       { key: "state", label: "State", render: (w) => h("span", { class: w.state === "failed" ? "error" : w.state === "done" ? "ok-text" : "" }, STATES[w.state] || w.state) },
-      { key: "last_status", label: "Yahoo status" },
+      { key: "last_status", label: "Status" },
       { key: "checked", label: "Checked", render: (w) => time(w.checked) },
       { key: "game_start", label: "Game", render: (w) => time(w.game_start) },
       { key: "log", label: "Last event", render: (w) => h("span", { class: "small", title: (w.log || []).join("\n") }, (w.log || []).at(-1) || "") },
@@ -199,6 +218,6 @@ export async function render(el, { leagueId, league }) {
     if (el.isConnected) timer = setTimeout(drawList, 15000);
   }
 
-  el.replaceChildren(h("div", { class: "view-head" }, h("h2", {}, "Lineup watchers")), abCard, intro, form, status, h("h3", {}, "Watchers (all leagues)"), listBox);
+  el.replaceChildren(h("div", { class: "view-head" }, h("h2", {}, "Lineup watchers")), abCard, intro, intro2, form, status, h("h3", {}, "Watchers (all leagues)"), listBox);
   drawList();
 }

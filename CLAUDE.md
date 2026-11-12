@@ -24,6 +24,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   30 s (chrome.alarms) to download a Yahoo Players search per check and to run triggered changes, which go
   through the crawl as a lineup job with `watch` (moves worked out from the lineup as read: `crawl.watch_moves`).
   Game start times come from ESPN's scoreboard.
+  Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend
+  (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
