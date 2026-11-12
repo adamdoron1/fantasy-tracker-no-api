@@ -588,7 +588,7 @@ def nba_refreshed_at() -> str | None:
     Before the first such run is recorded, the injury refresh's time stands in for it.
     """
     try:
-        return json.loads(_NBA_REFRESHED_PATH.read_text())["at"]
+        return json.loads(_NBA_REFRESHED_PATH.read_text(encoding="utf-8"))["at"]
     except (OSError, ValueError, KeyError):
         pass
     try:
@@ -643,7 +643,7 @@ class DataJob:
         stats_source.invalidate()
         clear_caches()
         if not failed and set(NBA_STEPS) <= set(steps):
-            _NBA_REFRESHED_PATH.write_text(json.dumps({"at": datetime.now().isoformat(timespec="seconds")}))
+            _NBA_REFRESHED_PATH.write_text(json.dumps({"at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
         self.step = ""
         self.state = "failed" if failed else "done"
 

@@ -13,6 +13,7 @@ Refreshing from Yahoo and changing lineups still run through the Chrome
 extension on this Mac. Press Ctrl-C to stop both servers.
 """
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -30,7 +31,7 @@ def lan_ip() -> str | None:
     Wi-Fi / Ethernet are asked first: the route-based probe below returns the
     VPN's address when one is connected, which a phone on the Wi-Fi can't reach.
     """
-    for iface in ("en0", "en1"):
+    for iface in ("en0", "en1") if sys.platform == "darwin" else ():
         try:
             found = subprocess.run(["ipconfig", "getifaddr", iface],
                                    capture_output=True, text=True, timeout=2).stdout.strip()
@@ -61,9 +62,14 @@ def main() -> None:
     if busy:
         ports = " and ".join(str(p) for p in busy)
         print(f"Port {ports} is already in use, probably by an earlier ftna-start that is still running.\n"
-              f"Stop it (Ctrl-C in its window), or on macOS: lsof -ti tcp:{busy[0]} | xargs kill", file=sys.stderr)
+              f"Stop it (Ctrl-C in its window), or on macOS: lsof -ti tcp:{busy[0]} | xargs kill\n"
+              f"On Windows: netstat -ano | findstr :{busy[0]}  then  taskkill /F /PID <the last number>", file=sys.stderr)
         sys.exit(1)
 
+    npm = shutil.which("npm")  # npm.cmd on Windows, which Popen won't find by the bare name
+    if npm is None:
+        print("npm wasn't found: install Node.js (it comes with npm) and open a new terminal.", file=sys.stderr)
+        sys.exit(1)
     procs = [subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "ftna.main:app", "--reload", "--reload-dir", str(ROOT / "src"),
          "--host", host, "--port", str(PORT)],
@@ -71,10 +77,10 @@ def main() -> None:
     )]
     if not (FRONTEND_DIR / "node_modules").is_dir():
         print("Installing frontend dependencies (first run)…")
-        subprocess.run(["npm", "install"], cwd=FRONTEND_DIR, check=True)
+        subprocess.run([npm, "install"], cwd=FRONTEND_DIR, check=True)
     # The page calls /api on whatever host served it, and Vite forwards that
     # to the backend, so the phone only needs to reach the frontend.
-    dev = ["npm", "run", "dev", "--", "--port", str(FRONTEND_PORT)] + ([] if local_only else ["--host"])
+    dev = [npm, "run", "dev", "--", "--port", str(FRONTEND_PORT)] + ([] if local_only else ["--host"])
     procs.append(subprocess.Popen(dev, cwd=FRONTEND_DIR, env={**os.environ, "FTNA_PORT": str(PORT)}))
 
     print(f"\nBackend:  http://127.0.0.1:{PORT}", flush=True)

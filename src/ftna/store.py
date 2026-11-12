@@ -18,13 +18,13 @@ RAW_DIR = DATA_DIR / "raw"
 def _write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=1))
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
     tmp.replace(path)
 
 
 def load_league(league_id: str) -> dict | None:
     path = LEAGUES_DIR / f"{league_id}.json"
-    return json.loads(path.read_text()) if path.exists() else None
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def save_league(league: dict) -> None:
@@ -34,7 +34,7 @@ def save_league(league: dict) -> None:
 def list_leagues() -> list[dict]:
     if not LEAGUES_DIR.exists():
         return []
-    return [json.loads(p.read_text()) for p in sorted(LEAGUES_DIR.glob("*.json"))]
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(LEAGUES_DIR.glob("*.json"))]
 
 
 def _lineup_path(league_id: str, team_id: str, date: str) -> Path:
@@ -43,7 +43,7 @@ def _lineup_path(league_id: str, team_id: str, date: str) -> Path:
 
 def load_lineup(league_id: str, team_id: str, date: str) -> list[dict] | None:
     path = _lineup_path(league_id, team_id, date)
-    return json.loads(path.read_text()) if path.exists() else None
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
 def save_lineup(league_id: str, team_id: str, date: str, players: list[dict]) -> None:
@@ -52,7 +52,7 @@ def save_lineup(league_id: str, team_id: str, date: str, players: list[dict]) ->
 
 def save_raw(name: str, html: str) -> None:
     RAW_DIR.mkdir(parents=True, exist_ok=True)
-    (RAW_DIR / f"{name}.html").write_text(html)
+    (RAW_DIR / f"{name}.html").write_text(html, encoding="utf-8")
 
 
 DO_NOT_ROSTER_PATH = DATA_DIR / "do_not_roster.json"
@@ -62,7 +62,7 @@ def load_do_not_roster() -> dict[str, dict[str, str]]:
     """{league_id: {player_id: name}} of players never to put in an active slot."""
     if not DO_NOT_ROSTER_PATH.exists():
         return {}
-    return json.loads(DO_NOT_ROSTER_PATH.read_text())
+    return json.loads(DO_NOT_ROSTER_PATH.read_text(encoding="utf-8"))
 
 
 def set_do_not_roster(league_id: str, player_id: str, name: str, on: bool) -> dict[str, str]:

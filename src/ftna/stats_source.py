@@ -49,7 +49,7 @@ def name_key(name: str) -> str:
 
 
 def _settings() -> dict:
-    return json.loads(SETTINGS_PATH.read_text()) if SETTINGS_PATH.exists() else {}
+    return json.loads(SETTINGS_PATH.read_text(encoding="utf-8")) if SETTINGS_PATH.exists() else {}
 
 
 def projection_weight() -> float:
@@ -62,7 +62,7 @@ def set_projection_weight(games: float) -> None:
         raise ValueError("The projection weight can't be negative")
     settings = _settings() | {"projection_weight_games": float(games)}
     SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_PATH.write_text(json.dumps(settings, indent=1))
+    SETTINGS_PATH.write_text(json.dumps(settings, indent=1), encoding="utf-8")
 
 
 def player_weights() -> dict[str, dict]:

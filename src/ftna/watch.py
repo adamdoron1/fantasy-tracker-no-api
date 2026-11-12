@@ -51,14 +51,14 @@ def _load() -> list[dict]:
     global _watchers
     if _watchers is None:
         try:
-            _watchers = json.loads(PATH.read_text())
+            _watchers = json.loads(PATH.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             _watchers = []
     return _watchers
 
 
 def _save() -> None:
-    PATH.write_text(json.dumps(_watchers, indent=1, ensure_ascii=False))
+    PATH.write_text(json.dumps(_watchers, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
 def _now() -> str:
@@ -167,7 +167,7 @@ def _ab_load() -> dict:
     global _ab
     if _ab is None:
         try:
-            _ab = json.loads(AB_PATH.read_text())
+            _ab = json.loads(AB_PATH.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             _ab = {}
         _ab = {"enabled": False, "every_min": 3, "excluded": [], "leagues": {}, **_ab}
@@ -175,7 +175,7 @@ def _ab_load() -> dict:
 
 
 def _ab_save() -> None:
-    AB_PATH.write_text(json.dumps(_ab, indent=1, ensure_ascii=False))
+    AB_PATH.write_text(json.dumps(_ab, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
 def _today() -> str:
@@ -245,7 +245,7 @@ def _ab_page(league_id: str, http_status: int, html: str, error: str) -> None:
         return
     form = yp.parse_lineup_form(html)
     if form is None:
-        (DATA_DIR / "raw" / f"autobench_{league_id}.html").write_text(html)
+        (DATA_DIR / "raw" / f"autobench_{league_id}.html").write_text(html, encoding="utf-8")
         st["last"] = "no lineup form"
         _log(st, f"no lineup form on the team page (see data/raw/autobench_{league_id}.html)")
         return
@@ -360,7 +360,7 @@ def _test_page(t: dict, http_status: int, html: str, error: str) -> None:
     elif yp.is_signed_out(html):
         t["result"] = "Yahoo sent the page logged out: log in to Yahoo in the extension's Chrome profile"
     else:
-        (DATA_DIR / "raw" / "watch_test.html").write_text(html)
+        (DATA_DIR / "raw" / "watch_test.html").write_text(html, encoding="utf-8")
         status = yahoo_status(html, t["name"])
         t["result"] = (f"{t['name']} isn't among {t['team']}'s players on Yahoo (see data/raw/watch_test.html)"
                        if status is None
@@ -389,7 +389,7 @@ def page(watch_id: str, http_status: int, html: str, error: str = "") -> None:
             w["last_status"] = "Yahoo logged out"
             _log(w, "Yahoo sent the page logged out: log in to Yahoo in the extension's Chrome profile")
         else:
-            (DATA_DIR / "raw" / f"watch_{watch_id}.html").write_text(html)
+            (DATA_DIR / "raw" / f"watch_{watch_id}.html").write_text(html, encoding="utf-8")
             status = yahoo_status(html, w["trigger_name"])
             if status is None:
                 w["last_status"] = "not found on Yahoo"
