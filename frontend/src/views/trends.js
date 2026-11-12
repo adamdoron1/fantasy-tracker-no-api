@@ -1,0 +1,139 @@
+// Standings over time: one line chart per category (plus total roto points), a line per team,
+// from the daily standings snapshots saved on each Yahoo refresh (roto leagues).
+import { get } from "../api.js";
+import { h, load } from "../dom.js";
+
+const SVG = "http://www.w3.org/2000/svg";
+const W = 460;
+const H = 240;
+const PAD = { left: 48, right: 12, top: 12, bottom: 28 };
+const PCT = new Set(["FG%", "FT%"]);
+
+function s(tag, attrs = {}, ...children) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const c of children) el.append(c);
+  return el;
+}
+
+function pref(key, fallback) {
+  try {
+    return localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function setPref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // private window: not remembered
+  }
+}
+
+const dayMs = (d) => new Date(`${d}T12:00:00Z`).getTime();
+const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+
+// series: [{team, color, mine, points: [[date, value]]}]
+function lineChart(title, series, dates, fmt, { reverse = false, note = "" } = {}) {
+  const values = series.flatMap((x) => x.points.map((p) => p[1]));
+  let lo = Math.min(...values);
+  let hi = Math.max(...values);
+  if (!values.length) lo = hi = 0;
+  if (lo === hi) {
+    lo -= 1;
+    hi += 1;
+  }
+  const padY = (hi - lo) * 0.05;
+  lo -= padY;
+  hi += padY;
+  const t0 = dayMs(dates[0]);
+  const t1 = dayMs(dates.at(-1));
+  const x = (d) => (t0 === t1 ? (PAD.left + W - PAD.right) / 2 : PAD.left + ((dayMs(d) - t0) / (t1 - t0)) * (W - PAD.left - PAD.right));
+  // Higher is better at the top, except where lower is better (turnovers as a stat).
+  const y = (v) => {
+    const f = (v - lo) / (hi - lo);
+    return PAD.top + (reverse ? f : 1 - f) * (H - PAD.top - PAD.bottom);
+  };
+  const svg = s("svg", { class: "trendchart", viewBox: `0 0 ${W} ${H}`, role: "img" });
+  svg.append(s("title", {}, title));
+  for (let i = 0; i <= 4; i += 1) {
+    const v = lo + ((hi - lo) * i) / 4;
+    svg.append(s("line", { class: "grid", x1: PAD.left, x2: W - PAD.right, y1: y(v), y2: y(v) }),
+      s("text", { class: "tick", x: PAD.left - 6, y: y(v) + 4, "text-anchor": "end" }, fmt(v)));
+  }
+  const labelDays = dates.length <= 6 ? dates : dates.filter((_, i) => i % Math.ceil(dates.length / 6) === 0);
+  for (const d of labelDays) svg.append(s("text", { class: "tick", x: x(d), y: H - 8, "text-anchor": "middle" }, shortDate(d)));
+  // My team last, so it's drawn on top.
+  for (const sr of [...series].sort((a, b) => a.mine - b.mine)) {
+    const g = s("g", { class: `team${sr.mine ? " mine" : ""}`, style: `--c: ${sr.color}` });
+    g.append(s("title", {}, `${sr.team}\n${sr.points.map(([d, v]) => `${shortDate(d)}: ${fmt(v)}`).join("\n")}`));
+    if (sr.points.length > 1) g.append(s("polyline", { points: sr.points.map(([d, v]) => `${x(d)},${y(v)}`).join(" ") }));
+    for (const [d, v] of sr.points) g.append(s("circle", { cx: x(d), cy: y(v), r: sr.points.length > 1 ? 2 : 3.5 }));
+    svg.append(g);
+  }
+  return h("div", { class: "card trend" }, h("h3", {}, title), note ? h("p", { class: "muted small" }, note) : null, svg);
+}
+
+export async function render(el, { leagueId, league }) {
+  const data = await load(el, () => get(`/api/league/${leagueId}/standings-history`));
+  if (!data) return;
+  const head = h("div", { class: "view-head" }, h("h2", {}, "Trends"));
+  if (!data.dates.length) {
+    el.replaceChildren(head, h("p", { class: "muted" }, "scoring_type" in (league || {}) && league.scoring_type.toLowerCase().includes("head")
+      ? "Trends follow Yahoo's roto standings, which head-to-head leagues don't have."
+      : "No standings saved yet. Each Refresh from Yahoo saves the day's standings; the charts start from the first one."));
+    return;
+  }
+  let mode = pref("ftna.trendsMode", "points"); // points | stats
+  let basis = pref("ftna.trendsBasis", "totals"); // totals | per_game
+  const counting = new Set(data.counting);
+  const colors = Object.fromEntries(data.teams.map((t, i) => [t.team_id, `var(--team-${(i % 12) + 1})`]));
+  const body = h("div");
+  const controls = h("div", { class: "controls" });
+
+  function seg(options, current, onPick) {
+    return h("span", { class: "segmented" }, options.map(([v, label]) => h("button", {
+      class: v === current ? "active" : "", onclick: () => onPick(v),
+    }, label)));
+  }
+
+  function draw() {
+    controls.replaceChildren(
+      seg([["points", "Roto points"], ["stats", "Stat values"]], mode, (v) => { mode = v; setPref("ftna.trendsMode", v); draw(); }),
+      mode === "stats" ? seg([["totals", "Season totals"], ["per_game", "Per game"]], basis, (v) => { basis = v; setPref("ftna.trendsBasis", v); draw(); }) : null,
+    );
+    const legend = h("div", { class: "trend-legend" }, data.teams.map((t) => h("span", { class: t.name === data.my_team ? "strong" : "" },
+      h("i", { style: `background: ${colors[t.team_id]}` }), t.name)));
+    const series = (pick) => data.teams.map((t) => ({
+      team: t.name, color: colors[t.team_id], mine: t.name === data.my_team,
+      points: data.dates.filter((d) => t.days[d] && pick(t.days[d]) != null).map((d) => [d, pick(t.days[d])]),
+    }));
+    const charts = [lineChart("Total roto points", series((day) => day.points.Total), data.dates, (v) => v.toFixed(1))];
+    for (const cat of data.categories) {
+      if (mode === "points") {
+        charts.push(lineChart(cat, series((day) => day.points[cat]), data.dates, (v) => v.toFixed(1)));
+        continue;
+      }
+      const perGame = basis === "per_game" && counting.has(cat);
+      const pick = (day) => {
+        const v = day.stats[cat];
+        if (v == null) return null;
+        return perGame ? (day.gp ? v / day.gp : null) : v;
+      };
+      const fmt = PCT.has(cat) ? (v) => v.toFixed(3).replace(/^0/, "") : perGame ? (v) => v.toFixed(2) : (v) => Math.round(v).toLocaleString();
+      charts.push(lineChart(perGame ? `${cat} per game` : cat, series(pick), data.dates, fmt,
+        { reverse: cat === "TO", note: cat === "TO" ? "Fewer is better: the axis is flipped, so better is still up." : "" }));
+    }
+    body.replaceChildren(legend, h("div", { class: "trend-grid" }, charts));
+  }
+
+  el.replaceChildren(head,
+    h("p", { class: "muted small" }, `Yahoo's standings as saved on each Refresh from Yahoo: one snapshot per day `
+      + `(${data.dates.length} so far, since ${shortDate(data.dates[0])}). A day's snapshot is the last refresh before noon New York `
+      + "time (standings through the previous night), or the last of the day if none was earlier. Per game divides "
+      + "counting stats by games played (GP); FG% and FT% are the same either way. Hover a line for its values."),
+    controls, body);
+  draw();
+}

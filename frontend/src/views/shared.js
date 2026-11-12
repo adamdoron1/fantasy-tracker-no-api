@@ -1,5 +1,5 @@
 // Projection tables shared by the projections, trade and pickups views.
-import { h } from "../dom.js";
+import { h, withFace } from "../dom.js";
 import { table } from "../table.js";
 
 export const CATS = [
@@ -112,7 +112,7 @@ export function playersUsed(detail) {
     { class: "card" },
     h("h3", {}, `Games filled ${detail.games_filled} / ${detail.game_cap}`),
     table(detail.players_used, [
-      { key: "name", label: "Player" },
+      { key: "name", label: "Player", player: true },
       { key: "games_added", label: "Games left", fmt: "int", cls: "num" },
     ]),
   );
@@ -120,7 +120,7 @@ export function playersUsed(detail) {
 
 // A checkbox list of names; returns {el, selected()}.
 // label(name), if given, returns the text (or element) shown next to each box.
-export function checklist(names, label = (n) => n) {
+export function checklist(names, label = (n) => withFace(n)) {
   const boxes = names.map((n) => h("input", { type: "checkbox", value: n }));
   const el = h("div", { class: "checklist" }, names.map((n, i) => h("label", {}, boxes[i], label(n))));
   return { el, selected: () => boxes.filter((b) => b.checked).map((b) => b.value) };

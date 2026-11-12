@@ -1,4 +1,5 @@
-// A sortable table. columns: [{key, label, fmt?, cls?, render?, style?}]; fmt is a name or a function,
+import { withFace } from "./dom.js";
+// A sortable table. columns: [{key, label, fmt?, cls?, render?, style?, player?}]; fmt is a name or a function,
 // style(row) returns inline CSS for the cell.
 const FORMATS = {
   int: (v) => Math.round(v).toLocaleString(),
@@ -53,7 +54,8 @@ export function table(rows, columns, { highlight, onRow } = {}) {
       }
       for (const col of columns) {
         const td = tr.insertCell();
-        const value = col.render ? col.render(row) : show(row[col.key], col.fmt);
+        let value = col.render ? col.render(row) : show(row[col.key], col.fmt);
+        if (col.player && row[col.key]) value = withFace(row[col.key], value);
         if (value instanceof Node) td.appendChild(value);
         else td.textContent = value;
         td.className = col.cls || "";

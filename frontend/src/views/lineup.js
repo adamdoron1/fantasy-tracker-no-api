@@ -67,7 +67,7 @@ async function renderLineup(el, { leagueId }) {
       + "linear in total z, with the 120th player at $1 and the top 120 adding up to $2,364 (2,400 minus 36 $1 picks); "
       + "below that it goes under $1 and negative. Players with under 5 games are priced on the same line but don't set it."),
     table(rows, [
-      { key: "name", label: "Player" },
+      { key: "name", label: "Player", player: true },
       {
         key: "season_price", label: "Season $", cls: "num",
         fmt: (v) => (v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`),

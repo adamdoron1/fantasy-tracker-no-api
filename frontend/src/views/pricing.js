@@ -68,7 +68,7 @@ export async function render(el, { leagueId }) {
       h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, note)),
       table(res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))), [
         { key: "Rank", label: "#", fmt: "int", cls: "num" },
-        { key: "Name", label: "Player" },
+        { key: "Name", label: "Player", player: true },
         { key: "Owner" },
         { key: "Price", fmt: "dec1", cls: "num strong" },
         {

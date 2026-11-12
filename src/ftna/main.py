@@ -5,11 +5,11 @@ from dataclasses import asdict
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import matchup, names, services, stats_source, store, watch
+from ftna import headshots, matchup, names, services, stats_source, store, watch
 from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
 from ftna.tracker.rest_of_season_projector import _normalize_name
@@ -174,6 +174,15 @@ def crawl_status():
 @app.get("/api/leagues")
 def get_leagues():
     return services.leagues()
+
+
+@app.get("/api/headshot")
+def get_headshot(name: str):
+    """A player's photo (NBA.com, cached in data/headshots/); 404 if he can't be identified."""
+    png = headshots.headshot(name)
+    if png is None:
+        return Response(status_code=404)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "public, max-age=2592000"})
 
 
 @app.get("/api/league/{league_id}/standings-history")

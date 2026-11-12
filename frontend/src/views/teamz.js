@@ -96,7 +96,7 @@ export async function render(el, { leagueId }) {
               key: "ignored", label: "Ignore",
               render: (p) => h("input", { type: "checkbox", checked: p.ignored, onchange: () => toggle(p.name) }),
             },
-            { key: "name", label: "Player", render: (p) => (p.z ? p.name : `${p.name} (no stats)`) },
+            { key: "name", label: "Player", player: true, render: (p) => (p.z ? p.name : `${p.name} (no stats)`) },
             { key: "games", label: "Games", fmt: "int", cls: "num" },
             ...zColumns((p) => p.ignored),
           ],

@@ -53,7 +53,7 @@ export async function render(el) {
     status,
     rows.length
       ? table(rows, [
-        { key: "name", label: "Player" },
+        { key: "name", label: "Player", player: true },
         { key: "season_games", label: "GP", fmt: "int", cls: "num" },
         { key: "weight", label: "Own W", render: (r) => r.w },
         { key: "projection_share", label: "From projection", fmt: pct, cls: "num strong" },

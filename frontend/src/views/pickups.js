@@ -62,7 +62,7 @@ export async function render(el, { leagueId }) {
     table(
       freeAgents.slice(0, 100),
       [
-        { key: "name", label: "Player" },
+        { key: "name", label: "Player", player: true },
         { key: "z", label: "Total z", fmt: "dec2", cls: "num" },
         { key: "games", label: "GP", fmt: "int", cls: "num" },
         { key: "status", label: "Status" },

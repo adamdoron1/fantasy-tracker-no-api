@@ -196,3 +196,7 @@ table.compact th, table.compact td { padding: 4px 10px; }
 .trendchart g.team:hover polyline { stroke-width: 4; }
 .trend-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; font-size: 13px; }
 .trend-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+/* Player photos next to names */
+.player { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+img.face { width: 60px; height: 44px; object-fit: cover; object-position: top; border-radius: 4px; background: var(--border); flex: none; }

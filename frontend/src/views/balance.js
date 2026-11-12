@@ -161,7 +161,7 @@ function leagueCard(l, redraw) {
         render: (p) => h("input", { type: "checkbox", checked: p.dnr, title: "Always keep him on BN in this league",
           onchange: (e) => setDoNotRoster(p, e.target.checked, e.target) }),
       },
-      { key: "name", label: "Player", render: (p) => (p.dnr ? `${p.name} (do not roster)` : p.name) },
+      { key: "name", label: "Player", player: true, render: (p) => (p.dnr ? `${p.name} (do not roster)` : p.name) },
       { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
       { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },

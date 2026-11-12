@@ -10,6 +10,14 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+// A player's name with his photo before it (NBA.com, cached by the backend); the photo hides
+// itself if the backend can't identify him. content: what to show after it (default the name).
+export function withFace(name, content = name) {
+  const img = h("img", { class: "face", src: `/api/headshot?name=${encodeURIComponent(name)}`, alt: "", loading: "lazy" });
+  img.onerror = () => img.remove();
+  return h("span", { class: "player" }, img, content);
+}
+
 export const message = (text, kind = "muted") => h("p", { class: kind }, text);
 
 // Runs an async loader, showing "Loading…" and any error in place.

@@ -1,5 +1,5 @@
 import { get } from "../api.js";
-import { h, load } from "../dom.js";
+import { h, load, withFace } from "../dom.js";
 
 const RANGES = [7, 14, 30];
 
@@ -32,7 +32,7 @@ export async function render(el, { leagueId }) {
       h("table", { class: "grid" },
         h("thead", {}, h("tr", {}, h("th", {}, "Player"),
           shown.map((d) => h("th", { class: "num" }, new Date(`${d.date}T12:00`).toLocaleDateString(undefined, { weekday: "short", day: "numeric" }))))),
-        h("tbody", {}, players.map((name) => h("tr", {}, h("td", {}, name), shown.map((d) => cell(d, name)))))),
+        h("tbody", {}, players.map((name) => h("tr", {}, h("td", {}, withFace(name)), shown.map((d) => cell(d, name)))))),
     );
   }
 

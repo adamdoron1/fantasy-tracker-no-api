@@ -30,6 +30,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
 - Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,
   `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
+- Player photos: `headshots.py` (`/api/headshot?name=`) maps a name to its NBA.com id (box scores, then nba_api's
+  static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`).
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.
 - DuckDB 2: `register()`/`unregister()` fail while a query result on the same connection is only
