@@ -128,8 +128,27 @@ def standings_history(league_id: str) -> dict:
             team["days"][day] = {
                 "gp": _number(t["stats"]["GP"]) if t["stats"].get("GP") not in (None, "") else None,
                 "stats": {c: _number(t["stats"][c]) for c in cats if t["stats"].get(c) not in (None, "", "-")},
-                "points": {k: float(v) for k, v in t["points"].items() if v is not None},
+                "yahoo_points": {k: float(v) for k, v in t["points"].items() if v is not None},
             }
+    # Roto points from the per-game standings, as on the Standings tab's Per game view: counting
+    # stats divided by GP and ranked (fewest turnovers best, ties share the average, no games ranks
+    # last); FG% and FT% keep Yahoo's points, which rank on exact makes/attempts.
+    for day in history:
+        rows = {tid: t["days"][day] for tid, t in teams.items() if day in t["days"]}
+        points = {tid: {} for tid in rows}
+        for cat in cats:
+            if cat not in COUNTING_CATS:
+                for tid, d in rows.items():
+                    if cat in d["yahoo_points"]:
+                        points[tid][cat] = d["yahoo_points"][cat]
+                continue
+            per_game = pd.Series({tid: d["stats"][cat] / d["gp"] if d["gp"] and cat in d["stats"] else float("nan")
+                                  for tid, d in rows.items()})
+            ranks = per_game.rank(ascending=(cat != "TO"), method="average", na_option="top")
+            for tid, r in ranks.items():
+                points[tid][cat] = float(r)
+        for tid, d in rows.items():
+            d["points"] = {**points[tid], "Total": sum(points[tid].values())}
     my = league.get("my_team_id")
     return {"dates": list(history), "categories": cats, "counting": sorted(COUNTING_CATS),
             "my_team": names.get(my), "teams": sorted(teams.values(), key=lambda t: t["name"].lower()),

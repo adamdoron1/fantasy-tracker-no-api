@@ -192,9 +192,12 @@ table.compact th, table.compact td { padding: 4px 10px; }
 .trendchart g.team { color: var(--c); }
 .trendchart g.team polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
 .trendchart g.team circle { fill: currentColor; }
-.trendchart g.team.mine polyline { stroke-width: 3.5; }
+.trendchart g.team.picked polyline { stroke-width: 4; }
+.trendchart g.team.picked circle { r: 3.5; }
+.trend-grid.some .trendchart g.team:not(.picked) { opacity: 0.25; }
 .trendchart g.team:hover polyline { stroke-width: 4; }
 .trend-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 10px; font-size: 13px; }
+.trend-legend label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
 .trend-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 
 /* Player photos next to names */

@@ -35,7 +35,7 @@ function setPref(key, value) {
 const dayMs = (d) => new Date(`${d}T12:00:00Z`).getTime();
 const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
 
-// series: [{team, color, mine, points: [[date, value]]}]
+// series: [{team, color, mine, picked, points: [[date, value]]}]; picked teams are drawn thick, on top.
 function lineChart(title, series, dates, fmt, { reverse = false, note = "" } = {}) {
   const values = series.flatMap((x) => x.points.map((p) => p[1]));
   let lo = Math.min(...values);
@@ -66,8 +66,8 @@ function lineChart(title, series, dates, fmt, { reverse = false, note = "" } = {
   const labelDays = dates.length <= 6 ? dates : dates.filter((_, i) => i % Math.ceil(dates.length / 6) === 0);
   for (const d of labelDays) svg.append(s("text", { class: "tick", x: x(d), y: H - 8, "text-anchor": "middle" }, shortDate(d)));
   // My team last, so it's drawn on top.
-  for (const sr of [...series].sort((a, b) => a.mine - b.mine)) {
-    const g = s("g", { class: `team${sr.mine ? " mine" : ""}`, style: `--c: ${sr.color}` });
+  for (const sr of [...series].sort((a, b) => a.picked - b.picked)) {
+    const g = s("g", { class: `team${sr.picked ? " picked" : ""}`, style: `--c: ${sr.color}` });
     g.append(s("title", {}, `${sr.team}\n${sr.points.map(([d, v]) => `${shortDate(d)}: ${fmt(v)}`).join("\n")}`));
     if (sr.points.length > 1) g.append(s("polyline", { points: sr.points.map(([d, v]) => `${x(d)},${y(v)}`).join(" ") }));
     for (const [d, v] of sr.points) g.append(s("circle", { cx: x(d), cy: y(v), r: sr.points.length > 1 ? 2 : 3.5 }));
@@ -91,6 +91,17 @@ export async function render(el, { leagueId, league }) {
   const counting = new Set(data.counting);
   const colors = Object.fromEntries(data.teams.map((t, i) => [t.team_id, `var(--team-${(i % 12) + 1})`]));
   const body = h("div");
+  // Teams ticked in the legend are highlighted (thick lines, the rest faded); remembered per league,
+  // my team ticked to start with.
+  const pickKey = `ftna.trendsPicked.${leagueId}`;
+  const myId = data.teams.find((t) => t.name === data.my_team)?.team_id;
+  let saved = null;
+  try {
+    saved = JSON.parse(pref(pickKey, "null"));
+  } catch {
+    saved = null;
+  }
+  const picked = new Set(Array.isArray(saved) ? saved : myId ? [myId] : []);
   const controls = h("div", { class: "controls" });
 
   function seg(options, current, onPick) {
@@ -104,13 +115,19 @@ export async function render(el, { leagueId, league }) {
       seg([["points", "Roto points"], ["stats", "Stat values"]], mode, (v) => { mode = v; setPref("ftna.trendsMode", v); draw(); }),
       mode === "stats" ? seg([["totals", "Season totals"], ["per_game", "Per game"]], basis, (v) => { basis = v; setPref("ftna.trendsBasis", v); draw(); }) : null,
     );
-    const legend = h("div", { class: "trend-legend" }, data.teams.map((t) => h("span", { class: t.name === data.my_team ? "strong" : "" },
+    const legend = h("div", { class: `trend-legend${picked.size ? " some" : ""}` }, data.teams.map((t) => h("label", { class: t.name === data.my_team ? "strong" : "" },
+      h("input", { type: "checkbox", checked: picked.has(t.team_id), onchange: (e) => {
+        if (e.target.checked) picked.add(t.team_id);
+        else picked.delete(t.team_id);
+        setPref(pickKey, JSON.stringify([...picked]));
+        draw();
+      } }),
       h("i", { style: `background: ${colors[t.team_id]}` }), t.name)));
     const series = (pick) => data.teams.map((t) => ({
-      team: t.name, color: colors[t.team_id], mine: t.name === data.my_team,
+      team: t.name, color: colors[t.team_id], mine: t.name === data.my_team, picked: picked.has(t.team_id),
       points: data.dates.filter((d) => t.days[d] && pick(t.days[d]) != null).map((d) => [d, pick(t.days[d])]),
     }));
-    const charts = [lineChart("Total roto points", series((day) => day.points.Total), data.dates, (v) => v.toFixed(1))];
+    const charts = [lineChart("Total roto points (per game)", series((day) => day.points.Total), data.dates, (v) => v.toFixed(1))];
     for (const cat of data.categories) {
       if (mode === "points") {
         charts.push(lineChart(cat, series((day) => day.points[cat]), data.dates, (v) => v.toFixed(1)));
@@ -126,14 +143,15 @@ export async function render(el, { leagueId, league }) {
       charts.push(lineChart(perGame ? `${cat} per game` : cat, series(pick), data.dates, fmt,
         { reverse: cat === "TO", note: cat === "TO" ? "Fewer is better: the axis is flipped, so better is still up." : "" }));
     }
-    body.replaceChildren(legend, h("div", { class: "trend-grid" }, charts));
+    body.replaceChildren(legend, h("div", { class: `trend-grid${picked.size ? " some" : ""}` }, charts));
   }
 
   el.replaceChildren(head,
     h("p", { class: "muted small" }, `Yahoo's standings as saved on each Refresh from Yahoo: one snapshot per day `
       + `(${data.dates.length} so far, since ${shortDate(data.dates[0])}). A day's snapshot is the last refresh before noon New York `
-      + "time (standings through the previous night), or the last of the day if none was earlier. Per game divides "
-      + "counting stats by games played (GP); FG% and FT% are the same either way. Hover a line for its values."),
+      + "time (standings through the previous night), or the last of the day if none was earlier. Roto points are "
+      + "the per-game standings' (as on the Standings tab's Per game view): counting stats divided by games played (GP) "
+      + "and ranked, with Yahoo's points for FG% and FT%. Hover a line for its values."),
     controls, body);
   draw();
 }
