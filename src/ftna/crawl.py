@@ -54,15 +54,30 @@ def watch_moves(form: dict, watch: dict) -> dict[str, str]:
     slot = watch["slot"]
     if me["slot"] == slot:
         return {}
+    if me["player_id"] in watch.get("protected", []):
+        raise ValueError(f"{me['name']} was put in {me['slot']} by a higher-priority watcher; left there")
+    if me["locked"]:
+        raise ValueError(f"{me['name']}'s game has started, so he can't be moved")
     if slot == "BN":  # the watcher's action is benching him
         return {me["player_id"]: "BN"}
     moves = {me["player_id"]: slot}
     out = by_id.get(watch.get("bench_id") or "")
+    # Or a player a lower-priority watcher put in that spot: this watcher wins over it.
+    lower = next((by_id[i] for i in watch.get("may_bench", []) if i in by_id and by_id[i]["slot"] == slot
+                  and i != me["player_id"]), None)
     if out is not None and out["slot"] == slot and out["player_id"] != me["player_id"]:
-        moves[out["player_id"]] = "BN"
-    elif slot not in form.get("empty", []):
+        bench = out
+    elif slot in form.get("empty", []):
+        bench = None
+    elif lower is not None:
+        bench = lower
+    else:
         who = f"{out['name']} isn't in {slot} any more" if out else f"the empty {slot} spot was filled"
         raise ValueError(f"{who} and no {slot} spot is empty, so nobody was benched")
+    if bench is not None:
+        if bench["locked"]:
+            raise ValueError(f"{bench['name']}'s game has started, so he can't be moved out of {slot}")
+        moves[bench["player_id"]] = "BN"
     return moves
 
 

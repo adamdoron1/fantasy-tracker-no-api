@@ -113,7 +113,7 @@ input.narrow { width: 70px; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); white-space: nowrap; }
 .tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
 
-main { padding: 8px 16px max(40px, env(safe-area-inset-bottom)); max-width: 1400px; }
+main { padding: 8px 16px max(40px, env(safe-area-inset-bottom)); max-width: 1900px; }
 
 .view-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
 h2 { font-size: 18px; margin: 12px 0 4px; }
@@ -203,3 +203,12 @@ table.compact th, table.compact td { padding: 4px 10px; }
 /* Player photos next to names */
 .player { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 img.face { width: 60px; height: 44px; object-fit: cover; object-position: top; border-radius: 4px; background: var(--border); flex: none; }
+
+/* Watchers: priority arrows, warnings */
+button.tiny { padding: 0 6px; font-size: 12px; line-height: 18px; margin-left: 2px; }
+.nowrap { white-space: nowrap; }
+p.warn, li.warn { color: var(--warn); }
+.watch-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.watch-row > .card { flex: 1 1 380px; min-width: 0; margin: 12px 0 0; }
+/* The lineup panel is as wide as its table; if that doesn't fit beside the form, it moves below at full width. */
+.watch-row > .card.roster { flex: 1 0 max-content; max-width: 100%; }

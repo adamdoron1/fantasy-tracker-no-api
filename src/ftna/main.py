@@ -80,6 +80,10 @@ class WatcherBody(BaseModel):
     slot: str
     bench_id: str = ""  # who goes to the bench; "" = whoever is in the slot
     bench_name: str = ""
+    bench_team: str = ""  # his NBA team: once his game starts he's locked in the spot
+    bench_locked: bool = False
+    player_status: str = ""  # my player's Yahoo status mark
+    place: str | None = None  # among clashing watchers: "first" (this one wins) or "last"
     trigger_name: str  # the player whose status is watched (any NBA player)
     trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
     trigger: str = "out"  # out | out_or_gtd (Yahoo status) | starts | not_starting (verified lineup)
@@ -105,9 +109,25 @@ def get_watchers():
     return watch.watchers()
 
 
+@app.post("/api/watchers/check")
+def check_watcher(body: WatcherBody):
+    """Before adding: problems that make it impossible, warnings, and other watchers it clashes with."""
+    return watch.check(body.model_dump())
+
+
 @app.post("/api/watchers")
 def add_watcher(body: WatcherBody):
-    return watch.add(body.model_dump())
+    w = body.model_dump()
+    return watch.add(w, w.pop("place"))
+
+
+class ReorderBody(BaseModel):
+    step: int  # -1 up (wins more), 1 down
+
+
+@app.post("/api/watchers/{watch_id}/reorder")
+def reorder_watcher(watch_id: str, body: ReorderBody):
+    return watch.reorder(watch_id, body.step)
 
 
 @app.post("/api/watchers/{watch_id}/remove")

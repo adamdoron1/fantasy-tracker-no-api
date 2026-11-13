@@ -62,6 +62,8 @@ def _load() -> list[dict]:
             _watchers = json.loads(PATH.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             _watchers = []
+        for i, w in enumerate(_watchers):  # saved before priorities existed: in the order added
+            w.setdefault("priority", i + 1)
     return _watchers
 
 
@@ -204,30 +206,147 @@ def watchers() -> list[dict]:
         return [dict(w) for w in _load()]
 
 
-def add(w: dict) -> list[dict]:
-    """w: league_id, team_id, date, player_id, player_name, nba_team, slot, bench_id, bench_name,
-    trigger_name, trigger_team, trigger (out | out_or_gtd), every_min."""
+# --- checks when a watcher is added: deadlines and clashes with other watchers ----
+
+OUT_MARKS = TRIGGERS["out"]
+VERIFY_BEFORE = timedelta(minutes=30)  # teams confirm starting lineups about this long before tip-off
+LIVE = ("watching", "triggered", "sending", "done")  # watchers whose change can still happen or has happened
+
+
+def _hm(t: datetime) -> str:
+    return f"{t.astimezone(ET):%H:%M} ET"
+
+
+def _deadline(w: dict) -> datetime:
+    """When the watcher can no longer act: its player's game start, or earlier, the benched player's."""
+    return datetime.fromisoformat(w.get("deadline") or w["game_start"])
+
+
+def _move_text(w: dict) -> str:
+    if w["slot"] == "BN":
+        return f"bench {w['player_name']}"
+    return f"{w['player_name']} → {w['slot']}" + (f" (benching {w['bench_name']})" if w.get("bench_name") else " (empty spot)")
+
+
+def _clash(a: dict, b: dict) -> str | None:
+    """Why two watchers of the same lineup can't both happen, or None. A chain (one benches the player
+    the other moves elsewhere) is fine: whichever runs second finds the spot empty and uses it."""
+    if a["player_id"] == b["player_id"]:
+        if a["slot"] == b["slot"] and (a.get("bench_id") or "") == (b.get("bench_id") or ""):
+            return None  # the same change on two conditions: whichever comes first makes it
+        return f"both move {a['player_name']}, to different places"
+    if a["slot"] != "BN" and a["slot"] == b["slot"] and (a.get("bench_id") or "") == (b.get("bench_id") or ""):
+        spot = f"{a['bench_name']}'s {a['slot']} spot" if a.get("bench_id") else f"the empty {a['slot']} spot"
+        return f"both put a player into {spot}"
+    return None
+
+
+def _group(w: dict) -> list[dict]:
+    """The other watchers of the same lineup (league and day) that can still act or already did."""
+    return [o for o in _load() if o["id"] != w.get("id") and o["league_id"] == w["league_id"]
+            and o["date"] == w["date"] and o["state"] in LIVE]
+
+
+def _priority(w: dict) -> float:
+    return w.get("priority", 0)
+
+
+def check(w: dict) -> dict:
+    """What adding the watcher would mean: {errors (it can't work), warnings, conflicts (other
+    watchers it clashes with: [{id, text}]), deadline}. Shown before it's added."""
+    errors, warnings = [], []
     if w["trigger"] not in TRIGGERS and w["trigger"] not in LINEUP_TRIGGERS:
-        raise ValueError(f"Unknown trigger {w['trigger']!r}")
+        errors.append(f"Unknown condition {w['trigger']!r}")
     if w.get("trigger_team") not in yp.NBA_TEAM_IDS:
-        raise ValueError(f"Pick {w['trigger_name']}'s NBA team")
+        errors.append(f"Pick {w['trigger_name']}'s NBA team")
+    if (w["trigger"] in TRIGGERS and w.get("trigger_name", "").strip().lower() == w["player_name"].strip().lower()
+            and w["slot"] != "BN"):
+        warnings.append(f"The watched player is {w['player_name']} himself: if he's out, moving him in won't help")
     start, state = game_start(w["nba_team"], w["date"])
+    deadline = start
     if start is None:
-        raise ValueError(f"{w['player_name']} ({w['nba_team']}) has no game on {w['date']}")
-    if state != "pre":
-        raise ValueError(f"{w['player_name']}'s game on {w['date']} has already started")
-    if w["trigger"] in LINEUP_TRIGGERS:
-        b_start, _ = game_start(w["trigger_team"], w["date"])
-        if b_start is None:
-            raise ValueError(f"{w['trigger_team']} has no game on {w['date']}")
-        if b_start > start:
-            raise ValueError(f"{w['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
-                             f"({b_start.astimezone(ET):%H:%M} ET), after {w['player_name']}'s game starts")
+        errors.append(f"{w['player_name']} ({w['nba_team']}) has no game on {w['date']}")
+    elif state != "pre":
+        errors.append(f"{w['player_name']}'s game on {w['date']} has already started")
+    if w.get("player_status") in OUT_MARKS and w["slot"] != "BN":
+        warnings.append(f"Yahoo has {w['player_name']} as {w['player_status']}: he's likely not playing")
+    if w.get("bench_id") and w["slot"] != "BN" and start is not None:
+        if w.get("bench_locked"):
+            errors.append(f"{w['bench_name']}'s game has started, so he can't be moved out of {w['slot']}")
+        elif w.get("bench_team"):
+            b_start, b_state = game_start(w["bench_team"], w["date"])
+            if b_start is not None and b_state != "pre":
+                errors.append(f"{w['bench_name']}'s game has started, so he can't be moved out of {w['slot']}")
+            elif b_start is not None and b_start < start:
+                deadline = b_start
+                warnings.append(f"{w['bench_name']}'s game ({_hm(b_start)}) starts before {w['player_name']}'s "
+                                f"({_hm(start)}); once it starts he's locked in {w['slot']}, so this watcher "
+                                f"can only act until {_hm(b_start)}")
+    if w["trigger"] in LINEUP_TRIGGERS and deadline is not None:
+        t_start, _ = game_start(w["trigger_team"], w["date"])
+        if t_start is None:
+            errors.append(f"{w['trigger_team']} has no game on {w['date']}")
+        elif t_start - VERIFY_BEFORE >= deadline:
+            errors.append(f"{w['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
+                          f"({_hm(t_start)}), too late: this watcher can only act until {_hm(deadline)}")
+        elif t_start - VERIFY_BEFORE > deadline - timedelta(minutes=10):
+            warnings.append(f"{w['trigger_team']}'s lineup is usually confirmed around {_hm(t_start - VERIFY_BEFORE)}, "
+                            f"close to {_hm(deadline)} when this watcher stops: it may be too late")
     with _lock:
+        conflicts = [{"id": o["id"], "text": f"{describe(o)} → {_move_text(o)}: {why}"
+                      + (" (already done)" if o["state"] == "done" else "")}
+                     for o in _group(w) if (why := _clash(w, o))]
+    return {"errors": errors, "warnings": warnings, "conflicts": conflicts,
+            "deadline": deadline.isoformat() if deadline else None}
+
+
+def add(w: dict, place: str | None = None) -> dict:
+    """w: league_id, team_id, date, player_id, player_name, nba_team, player_status, slot, bench_id,
+    bench_name, bench_team, bench_locked, trigger_name, trigger_team, trigger, every_min.
+    place: where it goes among the watchers it clashes with: "first" (it wins) or "last"."""
+    result = check(w)
+    if result["errors"]:
+        raise ValueError("; ".join(result["errors"]))
+    if result["conflicts"] and place not in ("first", "last"):
+        raise ValueError("This watcher clashes with others: choose which wins")
+    start, _ = game_start(w["nba_team"], w["date"])
+    with _lock:
+        group = sorted(_group(w), key=_priority)
+        clashing = {c["id"] for c in result["conflicts"]}
+        if place == "first":
+            # just ahead of the first watcher it clashes with
+            first = min(_priority(o) for o in group if o["id"] in clashing)
+            priority = first - 0.5
+        else:
+            priority = max((_priority(o) for o in group), default=0) + 1
         new = {**w, "id": uuid.uuid4().hex[:8], "state": "watching", "created": _now(),
-               "game_start": start.isoformat(), "next_check": 0, "log": []}
-        _log(new, f"watching; {w['player_name']}'s game starts {start.astimezone(ET):%H:%M} ET")
+               "game_start": start.isoformat(), "deadline": result["deadline"], "priority": priority,
+               "next_check": 0, "log": []}
+        _log(new, f"watching until {_hm(_deadline(new))}")
         _load().append(new)
+        _renumber(new)
+        _save()
+    return {"watchers": watchers(), "warnings": result["warnings"]}
+
+
+def _renumber(w: dict) -> None:
+    """Priorities 1, 2, 3... within the watcher's lineup (league and day)."""
+    for i, o in enumerate(sorted([w, *_group(w)], key=_priority), start=1):
+        o["priority"] = i
+
+
+def reorder(watch_id: str, step: int) -> list[dict]:
+    """Move a watcher up (step -1, it wins more) or down among its lineup's watchers."""
+    with _lock:
+        w = next((x for x in _load() if x["id"] == watch_id), None)
+        if w is None:
+            raise KeyError(f"No watcher {watch_id}")
+        _renumber(w)
+        group = sorted([w, *_group(w)], key=_priority)
+        i = group.index(w)
+        j = i + (1 if step > 0 else -1)
+        if 0 <= j < len(group):
+            group[i]["priority"], group[j]["priority"] = group[j]["priority"], group[i]["priority"]
         _save()
     return watchers()
 
@@ -531,6 +650,12 @@ def _check_lineup(w: dict, lineups: dict | Exception) -> None:
     # otherwise keep watching until the game starts: a verified lineup can still change (late scratch)
 
 
+def _deadline_reason(w: dict) -> str:
+    if w.get("deadline") and w["deadline"] != w["game_start"]:
+        return f"{w['bench_name']}'s game started (he's locked in {w['slot']})"
+    return f"{w['player_name']}'s game started"
+
+
 def _tick() -> None:
     due = lambda w: (w["state"] == "watching" and w["trigger"] in LINEUP_TRIGGERS  # noqa: E731
                      and time.time() >= w.get("next_check", 0))
@@ -544,9 +669,9 @@ def _tick() -> None:
         changed = False
         for w in _load():
             try:
-                if w["state"] == "watching" and datetime.now(ET) >= datetime.fromisoformat(w["game_start"]):
+                if w["state"] == "watching" and datetime.now(ET) >= _deadline(w):
                     w["state"] = "expired"
-                    _log(w, f"{w['player_name']}'s game started; {describe(w)} didn't happen, nothing changed")
+                    _log(w, f"{_deadline_reason(w)}; {describe(w)} didn't happen, nothing changed")
                     changed = True
                 elif due(w):
                     w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
@@ -559,9 +684,9 @@ def _tick() -> None:
                 elif w["state"] == "sending":
                     _follow_run(w)
                     changed = True
-                elif w["state"] == "triggered" and datetime.now(ET) >= datetime.fromisoformat(w["game_start"]):
+                elif w["state"] == "triggered" and datetime.now(ET) >= _deadline(w):
                     w["state"] = "failed"
-                    _log(w, "the game started before the extension made the change (is Chrome open?)")
+                    _log(w, f"{_deadline_reason(w)} before the extension made the change (is Chrome open?)")
                     changed = True
             except Exception as e:  # a feed being down shouldn't stop the other watchers
                 _log(w, f"check failed: {e}")
@@ -599,19 +724,32 @@ def poll() -> dict:
                     and time.time() - w.get("fetch_sent", 0) > FETCH_RETRY_S):
                 w["fetch_sent"] = time.time()
                 fetches.append({"id": w["id"], "url": yp.team_players_url(w["league_id"], w["trigger_team"])})
-        due = [w for w in _load() if w["state"] == "triggered"]
+        due = sorted((w for w in _load() if w["state"] == "triggered"), key=_priority)
         may_send = crawl.status.state != "running"
-        # One run per league: the first triggered watcher of each, then auto-bench in the others.
+        # One run per league: its highest-priority triggered watcher, then auto-bench in the others.
         lineups, seen = [], set()
         for w in due if may_send else []:
             if w["league_id"] in seen:
+                continue
+            group = _group(w)
+            # A higher-priority watcher that already made a clashing change wins: skip this one.
+            winner = next((o for o in group if o["state"] == "done" and _priority(o) < _priority(w) and _clash(w, o)), None)
+            if winner is not None:
+                w["state"] = "skipped"
+                _log(w, f"skipped: a higher-priority watcher already did {_move_text(winner)} ({_clash(w, winner)})")
                 continue
             seen.add(w["league_id"])
             w["state"] = "sending"
             w["sent_at"] = time.time()
             _log(w, "the extension is sending the change to Yahoo")
-            lineups.append({"league_id": w["league_id"], "team_id": w["team_id"], "date": w["date"],
-                            "watch": {"player_id": w["player_id"], "slot": w["slot"], "bench_id": w.get("bench_id") or ""}})
+            done = [o for o in group if o["state"] == "done" and o["slot"] != "BN"]
+            lineups.append({"league_id": w["league_id"], "team_id": w["team_id"], "date": w["date"], "watch": {
+                "player_id": w["player_id"], "slot": w["slot"], "bench_id": w.get("bench_id") or "",
+                # players higher-priority watchers put in: never moved by this one
+                "protected": [o["player_id"] for o in done if _priority(o) < _priority(w)],
+                # players lower-priority watchers put into this spot: this one may bench them
+                "may_bench": [o["player_id"] for o in done if _priority(o) > _priority(w) and o["slot"] == w["slot"]],
+            }})
         ab_fetches, ab_lineups = _ab_poll(seen, may_send)
         _save()
         _ab_save()

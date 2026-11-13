@@ -10,6 +10,7 @@ const STATES = {
   sending: "Sending to Yahoo",
   done: "Done",
   failed: "Failed",
+  skipped: "Skipped (a higher-priority watcher won)",
   expired: "Ended: game started",
 };
 const TRIGGERS = [
@@ -45,7 +46,10 @@ export async function render(el, { leagueId, league }) {
   const intro2 = h("p", { class: "muted small" },
     "Starting-lineup conditions read BasketballMonster's lineups page (no Yahoo needed for the check). They act only "
     + "once that team's lineup there is verified, which teams announce about 30 minutes before tip-off; a projected "
-    + "lineup never triggers anything. Pick \"the bench\" as the spot to bench your player instead.");
+    + "lineup never triggers anything. Pick \"the bench\" as the spot to bench your player instead. A watcher acts only "
+    + "until the first of the two games starts (your player's, or the benched player's, who is locked once his starts). "
+    + "Watchers of the same lineup that would fill the same spot, or move the same player elsewhere, get a priority: "
+    + "the higher one wins and the other is skipped.");
   const intro = h("p", { class: "muted small" },
     "A watcher looks a player up on Yahoo every few minutes (the league's Players page for his NBA team, so he "
     + "doesn't have to be on any roster). As soon as Yahoo shows him with the chosen status, it moves your player "
@@ -54,32 +58,80 @@ export async function render(el, { leagueId, league }) {
     + "someone else. It stops when your player's game starts. It needs the "
     + "backend running and Chrome open with the extension; the Mac must stay awake.");
 
+  // Reads today's lineup from Yahoo; the page redraws when the extension is done.
+  async function readYahoo() {
+    if (!(await detectExtension())) return status.replaceChildren(message("The Chrome extension isn't answering.", "error"));
+    status.replaceChildren(message("Reading your lineup from Yahoo…"));
+    startRefresh({ lineup: { league_id: leagueId, team_id: lineup.team_id, moves: {} } });
+  }
+
+  // Every starting spot, in Yahoo's position order: who holds it now, or empty.
+  const ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util"];
+  const spots = lineup.players ? [
+    ...lineup.players.filter((p) => ORDER.includes(p.slot)).map((p) => ({ slot: p.slot, holder: p })),
+    ...(lineup.empty || []).filter((e) => ORDER.includes(e)).map((e) => ({ slot: e, holder: null })),
+  ].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot)) : [];
+  const spotsFor = (p) => spots.filter((sp) => p?.options.includes(sp.slot) && sp.holder?.player_id !== p.player_id);
+  const spotLabel = (sp) => (sp.holder ? `${sp.slot} · ${sp.holder.name} → bench${sp.holder.locked ? " (locked!)" : ""}` : `${sp.slot} · empty`);
+
+  function watcherBody(p, sp, trig) {
+    const holder = sp.slot === "BN" ? null : sp.holder;
+    return {
+      league_id: leagueId, team_id: lineup.team_id, player_id: p.player_id, player_name: p.name, nba_team: p.nba_team,
+      player_status: p.status || "", slot: sp.slot,
+      bench_id: holder?.player_id || "", bench_name: holder?.name || "", bench_team: holder?.nba_team || "",
+      bench_locked: Boolean(holder?.locked), every_min: 2, ...trig,
+    };
+  }
+
+  // Checked first: problems that make it impossible block it, warnings are shown, and if it clashes
+  // with other watchers of this lineup you choose which one wins. Messages go to `out`.
+  async function submitWatcher(body, out) {
+    const save = async (place) => {
+      try {
+        const res = await post("/api/watchers", { ...body, place });
+        out.replaceChildren(message("Watcher added.", "ok"), ...res.warnings.map((w) => message(`Note: ${w}.`, "warn")));
+      } catch (e) {
+        out.replaceChildren(message(e.message, "error"));
+      }
+      drawList();
+    };
+    let c;
+    try {
+      c = await post("/api/watchers/check", body);
+    } catch (e) {
+      out.replaceChildren(message(e.message, "error"));
+      return drawList();
+    }
+    if (c.errors.length) {
+      out.replaceChildren(message("Can't add this watcher:", "error"), h("ul", {}, c.errors.map((e) => h("li", { class: "error" }, e))));
+      return drawList();
+    }
+    if (!c.conflicts.length) return save(null);
+    out.replaceChildren(h("div", { class: "card" },
+      h("p", { class: "warn" }, "This watcher clashes with other watchers of this lineup; if both conditions happen, only one can be done:"),
+      h("ul", {}, c.conflicts.map((x) => h("li", {}, x.text))),
+      c.warnings.length ? h("ul", {}, c.warnings.map((w) => h("li", { class: "warn" }, w))) : null,
+      h("div", { class: "controls" },
+        h("button", { onclick: () => save("first") }, "Add it: this one wins"),
+        h("button", { class: "secondary", onclick: () => save("last") }, "Add it: the others win"),
+        h("button", { class: "secondary", onclick: () => { out.replaceChildren(); drawList(); } }, "Cancel")),
+      h("p", { class: "muted small" }, "Whichever wins also replaces the other's player if the other happened first. "
+        + "You can change the order later with the arrows in the list.")));
+  }
+
   let form;
   if (!lineup.players) {
     form = h("div", { class: "card" },
       message("Load your lineup from Yahoo first, to pick the player and slot."),
-      h("button", {
-        onclick: async () => {
-          if (!(await detectExtension())) return status.replaceChildren(message("The Chrome extension isn't answering.", "error"));
-          status.replaceChildren(message("Reading from Yahoo…"));
-          startRefresh({ lineup: { league_id: leagueId, team_id: lineup.team_id, moves: {} } });
-        },
-      }, "Load from Yahoo"));
+      h("button", { onclick: readYahoo }, "Load from Yahoo"));
   } else {
     const movable = lineup.players.filter((p) => !p.locked);
     const player = h("select", {}, movable.map((p) => h("option", { value: p.player_id }, `${p.name} (${p.slot})`)));
-    // Every starting spot, in Yahoo's position order: who holds it now, or empty.
-    const ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util"];
-    const spots = [
-      ...lineup.players.filter((p) => ORDER.includes(p.slot)).map((p) => ({ slot: p.slot, holder: p })),
-      ...(lineup.empty || []).filter((e) => ORDER.includes(e)).map((e) => ({ slot: e, holder: null })),
-    ].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot));
     const spot = h("select");
     const fillSpots = () => {
       const p = movable.find((x) => x.player_id === player.value);
-      const ok = spots.filter((sp) => p?.options.includes(sp.slot) && sp.holder?.player_id !== p.player_id);
-      spot.replaceChildren(...ok.map((sp) => h("option", { value: spots.indexOf(sp) },
-        sp.holder ? `${sp.slot} · ${sp.holder.name} → bench${sp.holder.locked ? " (locked!)" : ""}` : `${sp.slot} · empty`)),
+      spot.replaceChildren(...spotsFor(p).map((sp) => h("option", { value: spots.indexOf(sp) }, spotLabel(sp))),
         ...(p && p.slot !== "BN" ? [h("option", { value: "BN" }, "the bench (BN)")] : []));
       if (!spot.options.length) spot.append(h("option", { value: "" }, "no starting spot he can play"));
     };
@@ -121,19 +173,10 @@ export async function render(el, { leagueId, league }) {
       const sp = spot.value === "BN" ? { slot: "BN", holder: null } : spots[Number(spot.value)];
       if (!trigger.value.trim()) return status.replaceChildren(message("Name the player to watch.", "error"));
       if (spot.value === "" || !sp) return status.replaceChildren(message("Pick the spot to put him in.", "error"));
-      if (sp.slot === "BN") sp.holder = null;
-      try {
-        await post("/api/watchers", {
-          league_id: leagueId, team_id: lineup.team_id, date: date.value,
-          player_id: p.player_id, player_name: p.name, nba_team: p.nba_team, slot: sp.slot,
-          bench_id: sp.holder?.player_id || "", bench_name: sp.holder?.name || "",
-          trigger_name: trigger.value.trim(), trigger_team: triggerTeam.value, trigger: kind.value, every_min: Math.max(1, Number(every.value) || 2),
-        });
-        status.replaceChildren(message("Watcher added.", "ok"));
-        drawList();
-      } catch (e) {
-        status.replaceChildren(message(e.message, "error"));
-      }
+      submitWatcher(watcherBody(p, sp, {
+        date: date.value, trigger_name: trigger.value.trim(), trigger_team: triggerTeam.value, trigger: kind.value,
+        every_min: Math.max(1, Number(every.value) || 2),
+      }), status);
     }
 
     form = h("div", { class: "card" },
@@ -147,7 +190,75 @@ export async function render(el, { leagueId, league }) {
         h("button", { class: "secondary", onclick: testLookup, title: "Look the player up once (Yahoo or BasketballMonster, by the condition), without a watcher" }, "Check him now"),
         testOut),
       h("p", { class: "muted small" }, `Players and slots as last read from Yahoo for ${lineup.date}`
-        + ((lineup.empty || []).length ? `; empty spots then: ${lineup.empty.join(", ")}.` : ".")));
+        + ((lineup.empty || []).length ? `; empty spots then: ${lineup.empty.join(", ")}.` : "."),
+        " Changed your lineup since? ", h("button", { class: "secondary tiny", onclick: readYahoo }, "Refresh from Yahoo")));
+  }
+
+  // My lineup as last read: every spot in Yahoo's order, who's in it, his game and his Season $,
+  // plus a shortcut watcher per player: if he's verified as starting, put him in the chosen spot.
+  const rosterBox = h("div", { class: "card roster" });
+  const quickOut = h("div");
+  let quickSpot = {}; // player_id -> chosen spot index (or "BN"), kept across redraws
+  function drawRoster(watchList) {
+    const live = new Set(["watching", "triggered", "sending"]);
+    const startsWatcher = (p) => watchList.find((w) => w.league_id === leagueId && w.date === lineup.date
+      && w.trigger === "starts" && w.player_id === p.player_id && w.trigger_name === p.name && (live.has(w.state) || w.state === "done"));
+    const quick = (p) => {
+      if (p.empty || p.locked) return "";
+      const w = startsWatcher(p);
+      if (w) {
+        return h("label", { class: "nowrap", title: `Watcher: ${w.state}` },
+          h("input", { type: "checkbox", checked: true, disabled: !live.has(w.state), onchange: async () => {
+            await post(`/api/watchers/${w.id}/remove`);
+            drawList();
+          } }), ` → ${w.slot}${w.bench_name ? ` (${w.bench_name} out)` : ""}${w.state === "done" ? " ✓" : ""}`);
+      }
+      if (lineup.date !== todayET()) return h("span", { class: "muted", title: "This lineup isn't today's: refresh from Yahoo first" }, "refresh first");
+      const options = spotsFor(p);
+      if (!options.length || !p.opponent) return h("span", { class: "muted" }, p.opponent ? "no spot" : "no game");
+      const sel = h("select", { class: "small", onchange: (e) => { quickSpot[p.player_id] = e.target.value; } },
+        options.map((sp) => h("option", { value: spots.indexOf(sp), selected: String(spots.indexOf(sp)) === quickSpot[p.player_id] }, spotLabel(sp))));
+      const box = h("input", { type: "checkbox", onchange: () => {
+        box.disabled = true;
+        quickOut.replaceChildren(message(`Checking a watcher for ${p.name}…`));
+        submitWatcher(watcherBody(p, spots[Number(sel.value)], {
+          date: lineup.date, trigger_name: p.name, trigger_team: p.nba_team, trigger: "starts",
+        }), quickOut);
+      } });
+      return h("span", { class: "nowrap" }, h("label", { title: "Add a watcher: when he's in his team's verified starting lineup, move him into this spot" }, box, " → "), sel);
+    };
+    const SLOT_ORDER = [...ORDER, "BN", "IL", "IL+", "NA"];
+    const ACTIVE = new Set(ORDER);
+    const rows = [
+      ...lineup.players,
+      ...(lineup.empty || []).map((slot) => ({ slot, name: "", empty: true })),
+    ].sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot));
+    const playing = (p) => {
+      if (p.empty) return h("span", { class: "muted" }, "empty");
+      if (p.locked) return "game started";
+      if (!p.opponent) return h("span", { class: "muted" }, "no game");
+      return ACTIVE.has(p.slot) ? "plays" : h("span", { class: "warn" }, "has a game, not active");
+    };
+    rosterBox.replaceChildren(
+      h("div", { class: "view-head" }, h("h3", {}, `My lineup · ${lineup.date}`),
+        h("button", { class: "secondary", onclick: readYahoo }, "Refresh from Yahoo")),
+      table(rows, [
+        { key: "slot", label: "Spot" },
+        { key: "name", label: "Player", player: true, render: (p) => (p.empty ? h("span", { class: "muted" }, "(empty)") : p.name) },
+        { key: "opponent", label: "Game", render: (p) => p.opponent || "" },
+        { key: "playing", label: "Today", render: playing },
+        { key: "status", label: "Status", render: (p) => (p.status ? h("span", { class: "error" }, p.status) : "") },
+        {
+          key: "season_price", label: "Season $", cls: "num",
+          render: (p) => (p.season_price == null ? "" : p.season_price < 0 ? `-$${(-p.season_price).toFixed(1)}` : `$${p.season_price.toFixed(1)}`),
+          style: (p) => (p.season_price < 0 ? "color: var(--error)" : ""),
+        },
+        { key: "quick", label: "If starts →", render: quick },
+      ], { highlight: (p) => ACTIVE.has(p.slot) && !p.empty }),
+      h("p", { class: "muted small" }, "If starts →: tick to add a watcher that moves the player into the chosen spot once "
+        + "BasketballMonster shows him in his team's verified starting lineup (about 30 minutes before tip-off). "
+        + "Untick to remove it. It shows in the watcher list below like any other."),
+      quickOut);
   }
 
   // Auto-bench: one switch for every league; each league can be left out.
@@ -201,23 +312,35 @@ export async function render(el, { leagueId, league }) {
     clearTimeout(timer);
     get("/api/autobench").then(drawAb).catch(() => {});
     const rows = await get("/api/watchers").catch(() => list);
+    if (lineup.players) drawRoster(rows);
     const time = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
-    listBox.replaceChildren(rows.length ? table(rows.slice().reverse(), [
+    // Grouped by lineup (league and day), newest day first, in priority order within each.
+    rows.sort((a, b) => (b.date.localeCompare(a.date) || String(a.league_id).localeCompare(String(b.league_id)) || a.priority - b.priority));
+    const groupSize = (w) => rows.filter((o) => o.league_id === w.league_id && o.date === w.date).length;
+    const reorder = async (w, step) => { await post(`/api/watchers/${w.id}/reorder`, { step }); drawList(); };
+    listBox.replaceChildren(rows.length ? table(rows, [
       { key: "league_id", label: "League", render: (w) => leagueName[w.league_id] || w.league_id },
       { key: "date", label: "Day" },
+      { key: "priority", label: "Priority", render: (w) => (groupSize(w) < 2 ? "" : h("span", { class: "nowrap", title: "If watchers of the same lineup clash, the lower number wins" },
+        `${w.priority} `,
+        h("button", { class: "secondary tiny", title: "Higher priority", onclick: () => reorder(w, -1) }, "↑"),
+        h("button", { class: "secondary tiny", title: "Lower priority", onclick: () => reorder(w, 1) }, "↓"))) },
       { key: "trigger_name", label: "When", render: (w) => `${w.trigger_name} (${w.trigger_team || "?"}) ${WHEN[w.trigger] || w.trigger}` },
       { key: "player_name", label: "Move", render: (w) => (w.slot === "BN" ? `${w.player_name} → bench`
         : `${w.player_name} → ${w.slot}${w.bench_name ? ` (bench ${w.bench_name})` : " (empty spot)"}`) },
       { key: "state", label: "State", render: (w) => h("span", { class: w.state === "failed" ? "error" : w.state === "done" ? "ok-text" : "" }, STATES[w.state] || w.state) },
       { key: "last_status", label: "Status" },
       { key: "checked", label: "Checked", render: (w) => time(w.checked) },
-      { key: "game_start", label: "Game", render: (w) => time(w.game_start) },
+      { key: "deadline", label: "Acts until", render: (w) => h("span", {
+        title: w.deadline && w.deadline !== w.game_start ? `${w.bench_name}'s game starts first; after it he's locked in ${w.slot}` : `${w.player_name}'s game starts`,
+      }, time(w.deadline || w.game_start)) },
       { key: "log", label: "Last event", render: (w) => h("span", { class: "small", title: (w.log || []).join("\n") }, (w.log || []).at(-1) || "") },
       { key: "x", label: "", render: (w) => h("button", { class: "secondary", onclick: async () => { await post(`/api/watchers/${w.id}/remove`); drawList(); } }, "Remove") },
     ]) : message("No watchers yet."));
     if (el.isConnected) timer = setTimeout(drawList, 15000);
   }
 
-  el.replaceChildren(h("div", { class: "view-head" }, h("h2", {}, "Lineup watchers")), abCard, intro, intro2, form, status, h("h3", {}, "Watchers (all leagues)"), listBox);
+  el.replaceChildren(h("div", { class: "view-head" }, h("h2", {}, "Lineup watchers")), abCard, intro, intro2,
+    h("div", { class: "watch-row" }, form, lineup.players ? rosterBox : null), status, h("h3", {}, "Watchers (all leagues)"), listBox);
   drawList();
 }

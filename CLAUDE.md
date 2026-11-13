@@ -24,6 +24,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   30 s (chrome.alarms) to download a Yahoo Players search per check and to run triggered changes, which go
   through the crawl as a lineup job with `watch` (moves worked out from the lineup as read: `crawl.watch_moves`).
   Game start times come from ESPN's scoreboard.
+  Safety rules (`watch.check`, run before adding): a watcher acts until the earlier of its player's and the
+  benched player's game (`deadline`); watchers of one lineup that clash (`watch._clash`: same spot, or same player
+  to different places) get a `priority`; at run time a lower one never moves what a higher one placed (`protected`),
+  a higher one may bench what a lower one placed (`may_bench`), and a lower one after a higher one is `skipped`.
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend
   (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
