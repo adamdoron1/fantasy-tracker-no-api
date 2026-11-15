@@ -358,6 +358,14 @@ def remove(watch_id: str) -> list[dict]:
     return watchers()
 
 
+def clear() -> list[dict]:
+    """Remove every watcher (a change already sent to Yahoo still finishes)."""
+    with _lock:
+        _load().clear()
+        _save()
+    return watchers()
+
+
 # --- auto-bench: my starters ruled Out go to the bench, in every league -----------
 
 AB_PATH = DATA_DIR / "autobench.json"

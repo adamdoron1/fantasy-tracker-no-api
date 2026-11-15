@@ -341,6 +341,13 @@ export async function render(el, { leagueId, league }) {
   }
 
   el.replaceChildren(h("div", { class: "view-head" }, h("h2", {}, "Lineup watchers")), abCard, intro, intro2,
-    h("div", { class: "watch-row" }, form, lineup.players ? rosterBox : null), status, h("h3", {}, "Watchers (all leagues)"), listBox);
+    h("div", { class: "watch-row" }, form, lineup.players ? rosterBox : null), status,
+    h("div", { class: "view-head" }, h("h3", {}, "Watchers (all leagues)"),
+      h("button", { class: "secondary", onclick: async () => {
+        if (!confirm("Remove every watcher in every league? This can't be undone.")) return;
+        await post("/api/watchers/clear");
+        drawList();
+      } }, "Clear all")),
+    listBox);
   drawList();
 }
