@@ -30,6 +30,7 @@ class Job:
     method: str = "GET"
     body: str = ""  # form-encoded, for POST
     moves: dict[str, str] = field(default_factory=dict)  # lineup jobs: player_id -> slot
+    tries: int = 0
     # A watcher's change, worked out from the lineup as read: {player_id, slot, bench_id ("" = whoever is there)}
     watch: dict | None = None
 
@@ -102,6 +103,13 @@ class CrawlState:
     started_at: float | None = None
     finished_at: float | None = None
     warnings: list[str] = field(default_factory=list)
+    # Set when Yahoo pushes back (rate limit, server errors, failed downloads): the extension then
+    # goes back to one page at a time with long pauses for the rest of the run.
+    slow: bool = False
+
+
+# Answers that mean "too fast" or a passing failure: the page is asked for again (once) and the run slows down.
+_PUSHBACK = {0, 429, 999, 500, 502, 503, 504}
 
 
 class Crawl:
@@ -155,8 +163,12 @@ class Crawl:
             return self._take()
 
     def _take(self) -> Job | None:
+        """The next page to download, or None: the run is over, or (with pages still out, since the
+        extension downloads several at once) there's nothing to hand out until one comes back."""
         if self.status.state != "running":
             return None
+        if self._pending and (not self._queue or self.status.slow):
+            return None  # wait: those pages may queue more, and when slow only one is out at a time
         if not self._queue:
             self.status.state = "done"
             self.status.message = f"Refreshed {self.status.pages_done} pages"
@@ -170,6 +182,11 @@ class Crawl:
         job = self._queue.popleft()
         self._pending[job.id] = job
         return job
+
+    def next(self) -> Job | None:
+        """For an idle download slot in the extension: the next page, if there is one now."""
+        with self._lock:
+            return self._take()
 
     def submit(self, job_id: int, http_status: int, final_url: str, html: str, error: str = "") -> Job | None:
         """Record a downloaded page and return the next job, if any.
@@ -189,6 +206,14 @@ class Crawl:
                     self.status.warnings.append(f"Sending the lineup: {error}")
                 self._add(yp.team_url(job.league_id, job.team_id, job.date or None), "lineup_verify",
                           league_id=job.league_id, team_id=job.team_id, date=job.date, moves=job.moves)
+            elif http_status in _PUSHBACK and job.method == "GET" and job.tries == 0:
+                if not self.status.slow:
+                    self.status.slow = True
+                    self.status.warnings.append(f"Yahoo answered {error or f'HTTP {http_status}'}: slowed down to one "
+                                                "page at a time for the rest of this refresh")
+                job.tries += 1
+                self._queue.appendleft(job)  # once more, at the slow pace
+                self.status.pages_done -= 1
             elif http_status != 200:
                 self.status.warnings.append(f"{job.url}: {error or f'answered HTTP {http_status}'}")
             else:

@@ -8,6 +8,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Frontend: vanilla JS Vite app in `frontend/` (`npm run dev`, proxies `/api` to FTNA_PORT).
   `public/` holds the home-screen manifest and icons.
 - Extension: `extension/` (MV3). The worker fetches Yahoo pages; the backend decides which (`crawl.py`).
+  Refreshes use 3 download slots (`/api/crawl/next` for an idle slot; `_take` waits while pages are out and
+  none queued); Yahoo pushback sets `status.slow`: one page at a time, long pauses, the page retried once.
 - Stats logic lives in `src/ftna/tracker/`, copied from fantasy-basketball-tracker and
   DraftUtils (`price_manager.py`); the repo depends on neither. `scraped_league.py`
   mimics the `yahoo_fantasy_api` League methods that code calls.
@@ -18,6 +20,7 @@ extension (the Yahoo API is closed). See README.md for the flow.
   queries fail if the table is missing.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
+- Set lineups shows each player's Pricing-tab price next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every

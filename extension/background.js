@@ -8,7 +8,13 @@
 // permission, so no Yahoo tab needs to be open. The app page keeps a port
 // open to this worker during a refresh, which also keeps the worker awake.
 const API = "http://localhost:8300";
-const PAUSE_MS = 1500; // between pages, plus up to 1s of jitter
+// A refresh downloads up to WORKERS pages at once, each slot pausing FAST_PAUSE_MS (plus up to as much
+// again of jitter) between pages. If Yahoo pushes back (rate limit, server errors) the backend marks the
+// run slow: from then on one page at a time with SLOW_PAUSE_MS plus up to 1 s. Lineup changes always
+// run one page at a time.
+const WORKERS = 3;
+const FAST_PAUSE_MS = 500;
+const SLOW_PAUSE_MS = 1500;
 
 let running = false;
 
@@ -109,14 +115,29 @@ async function refresh(port, options) {
   }
   running = true;
   try {
-    let reply = await api("/api/crawl/start", options);
-    while (reply.job) {
-      send(port, { type: "progress", status: reply.status, url: reply.job.url });
-      const page = await download(reply.job);
-      reply = await api("/api/crawl/result", { id: reply.job.id, ...page });
-      if (reply.job) await sleep(PAUSE_MS + Math.random() * 1000);
+    const first = await api("/api/crawl/start", options);
+    let status = first.status;
+    const slots = options.lineups || options.lineup ? 1 : WORKERS;
+    // One download slot: download, hand the page back, take the next job; when there's none yet but
+    // the run goes on (other slots' pages may queue more), ask again shortly.
+    async function slot(i, job) {
+      for (;;) {
+        if (!job) {
+          if (status.state !== "running" || (i > 0 && status.slow)) return;
+          await sleep(400);
+          ({ job, status } = await api("/api/crawl/next"));
+          continue;
+        }
+        send(port, { type: "progress", status, url: job.url });
+        const page = await download(job);
+        ({ job, status } = await api("/api/crawl/result", { id: job.id, ...page }));
+        if (job) await sleep(status.slow ? SLOW_PAUSE_MS + Math.random() * 1000 : FAST_PAUSE_MS * (1 + Math.random()));
+      }
     }
-    send(port, { type: "done", status: reply.status });
+    const results = await Promise.allSettled(Array.from({ length: slots }, (_, i) => slot(i, i === 0 ? first.job : null)));
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    send(port, { type: "done", status: (await api("/api/crawl/next")).status });
   } catch (e) {
     await api("/api/crawl/cancel").catch(() => {});
     send(port, { type: "error", message: String(e) });

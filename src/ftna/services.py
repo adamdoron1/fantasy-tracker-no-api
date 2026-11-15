@@ -793,6 +793,25 @@ def _teams_playing(date: str) -> set[str]:
     return {r[0] for r in rows}
 
 
+PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"]
+
+
+def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int = 5) -> dict[str, float]:
+    """The Pricing tab's prices (its defaults: min 5 games, $200, overweight 0.5, no player weights),
+    by normalized name; with punts, priced under that punt.
+
+    The Pricing tab puts everyone past the top 120 at $1 or $0; here they stay on the same line as
+    the top 120 (price linear in total z), so they go under $1 and negative.
+    """
+    frame = stats_source.pricing_frame(min_games, None, False)
+    prices = shared.pricing_manager.calculate_prices(
+        frame, nteams=nteams, budget=200, use_iterative=True, punt_categories=punts or None, max_overweight=0.5)
+    above = prices["Price"] > 1
+    slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
+    price = np.where(above, prices["Price"], slope * prices["Total_Z"] + intercept)
+    return {_normalize_name(n): round(float(v), 1) for n, v in zip(prices["Name"], price)}
+
+
 def balance_plans(date: str | None) -> dict:
     """A lineup for my team in every league read for the date: balanced in roto
     leagues, just filled with players who have a game in head-to-head ones.
@@ -809,6 +828,18 @@ def balance_plans(date: str | None) -> dict:
     # in the projection pool means he isn't expected to be among its best.
     z_unknown = min(z.values()) - 1 if z else 0.0
     do_not_roster = store.load_do_not_roster()
+    saved_punts = store.load_punts()
+    price_cache: dict[tuple, dict[str, float]] = {}
+
+    def prices_for(nteams: int, punts: list[str]) -> dict[str, float]:
+        key = (nteams, tuple(sorted(punts)))
+        if key not in price_cache:
+            try:
+                price_cache[key] = lineup_prices(nteams, punts)
+            except Exception:  # no stats yet: the plan still works without prices
+                price_cache[key] = {}
+        return price_cache[key]
+
     leagues_out = []
     for lg in store.list_leagues():
         h2h = "head" in lg.get("scoring_type", "").lower()
@@ -851,11 +882,18 @@ def balance_plans(date: str | None) -> dict:
         entry["benched"] = result_plan["benched"]
         entry["idle_active"] = result_plan["idle_active"]
         entry["do_not_roster"] = do_not_roster.get(lg["league_id"], {})
-        entry["players"] = [
-            {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr")}
-            | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]]}
-            for p in players
-        ]
+        nteams = len(lg.get("teams", {})) or 12
+        punts = [c for c in saved_punts.get(lg["league_id"], []) if c in PUNTABLE]
+        entry["punts"] = punts
+        price = prices_for(nteams, [])
+        punt_price = prices_for(nteams, punts) if punts else {}
+        entry["players"] = []
+        for p in players:
+            key = _normalize_name(names.to_stats_name(p["name"]))
+            entry["players"].append(
+                {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr")}
+                | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
+                   "price": price.get(key), "punt_price": punt_price.get(key) if punts else None})
         if h2h:
             entry["slots"] = [
                 {"slot": s, "count": n, "played": None, "max": None, "today": result_plan["games"].get(s, 0)}

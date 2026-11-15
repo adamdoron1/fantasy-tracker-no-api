@@ -100,6 +100,8 @@ export async function renderBalance(el, { quiet = false } = {}) {
 }
 
 const INACTIVE = ["BN", "IL", "IL+", "NA"];
+const PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"];
+const money = (v) => (v === null || v === undefined ? "" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
 
 function leagueCard(l, redraw) {
   // Saves at once and re-plans from the last read; Yahoo isn't contacted.
@@ -120,6 +122,27 @@ function leagueCard(l, redraw) {
     };
     redraw();
   }
+  // My team's punt in this league: saved at once, then the punt prices are recomputed.
+  async function setPunt(c, on, box) {
+    const punts = new Set(l.punts || []);
+    if (on) punts.add(c);
+    else punts.delete(c);
+    try {
+      await post(`/api/league/${l.league_id}/punts`, { categories: PUNTABLE.filter((x) => punts.has(x)) });
+    } catch (e) {
+      box.checked = !on;
+      notes[l.league_id] = { text: `Couldn't save the punt: ${e.message}`, kind: "error" };
+      redraw();
+      return;
+    }
+    notes[l.league_id] = null;
+    redraw();
+  }
+  const puntBox = l.players ? h("p", { class: "small controls" }, "Punt: ",
+    PUNTABLE.map((c) => h("label", { class: "nowrap" },
+      h("input", { type: "checkbox", checked: (l.punts || []).includes(c), onchange: (e) => setPunt(c, e.target.checked, e.target) }),
+      ` ${c} `))) : null;
+  const punting = (l.punts || []).length > 0;
   const note = notes[l.league_id];
   const stuck = (l.players || []).filter((p) => p.dnr && !INACTIVE.includes(p.planned));
   const result = l.result && l.result.state !== "read"
@@ -155,6 +178,7 @@ function leagueCard(l, redraw) {
       { key: "before", label: "Used", fmt: pct, cls: "num" },
       { key: "after", label: "After today", fmt: pct, cls: "num strong" },
     ]) : null,
+    puntBox,
     l.players ? table(l.players, [
       {
         key: "dnr", label: "Do not roster",
@@ -164,6 +188,10 @@ function leagueCard(l, redraw) {
       { key: "name", label: "Player", player: true, render: (p) => (p.dnr ? `${p.name} (do not roster)` : p.name) },
       { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
       { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
+      { key: "price", label: "Price", cls: "num", render: (p) => money(p.price),
+        style: (p) => (p.price < 0 ? "color: var(--error)" : "") },
+      ...(punting ? [{ key: "punt_price", label: `Punt $ (${l.punts.join(", ")})`, cls: "num strong", render: (p) => money(p.punt_price),
+        style: (p) => (p.punt_price < 0 ? "color: var(--error)" : "") }] : []),
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },
       { key: "planned", label: "Plan", cls: "strong", style: (p) => (p.planned !== p.slot ? "background: var(--mine)" : "") },
     ]) : null,

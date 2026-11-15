@@ -17,8 +17,11 @@ Vite app ──"refresh"──▶ extension ──page request──▶ Yahoo (y
 
 One click refreshes every league: the home page, then for each league its
 settings, standings and every team page, then your own lineup for each past day
-not yet saved (used by the schedule planner). Pages are fetched 1.5–2.5 s apart,
-so 7 leagues of 12 teams take about 3–4 minutes. **This league** refreshes only
+not yet saved (used by the schedule planner). Up to 3 pages download at once, each
+download slot pausing 0.5–1 s between pages, so 7 leagues of 12 teams take well under a minute.
+If Yahoo pushes back (HTTP 429/999, server errors, failed downloads), the page is asked for again
+and the rest of the run goes one page at a time, 1.5–2.5 s apart. Lineup changes always run one
+page at a time. **This league** refreshes only
 the selected one.
 
 ## Setup

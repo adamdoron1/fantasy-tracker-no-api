@@ -2,6 +2,7 @@
 
 leagues/<league_id>.json   settings, teams, rosters and stat totals
 do_not_roster.json         per league, players the lineup planner always benches
+punts.json                 per league, the categories my team punts (Set lineups punt price)
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
 standings_history/<league_id>.json  a roto league's standings, one snapshot per day
 raw/                       the last copy of each downloaded page, for fixing parsers
@@ -112,3 +113,23 @@ def set_do_not_roster(league_id: str, player_id: str, name: str, on: bool) -> di
         del lists[league_id]
     _write_json(DO_NOT_ROSTER_PATH, lists)
     return league
+
+
+PUNTS_PATH = DATA_DIR / "punts.json"
+
+
+def load_punts() -> dict[str, list[str]]:
+    """{league_id: [punted categories]} for my team in each league."""
+    if not PUNTS_PATH.exists():
+        return {}
+    return json.loads(PUNTS_PATH.read_text(encoding="utf-8"))
+
+
+def set_punts(league_id: str, categories: list[str]) -> list[str]:
+    punts = load_punts()
+    if categories:
+        punts[league_id] = categories
+    else:
+        punts.pop(league_id, None)
+    _write_json(PUNTS_PATH, punts)
+    return categories

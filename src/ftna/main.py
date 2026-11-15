@@ -65,6 +65,12 @@ def crawl_start(body: CrawlStart):
     return _crawl_reply(crawl.start(body.leagues, body.history, lineups or None))
 
 
+@app.post("/api/crawl/next")
+def crawl_next():
+    """An idle download slot asks for work: a job, or none (wait if the status is still running)."""
+    return _crawl_reply(crawl.next())
+
+
 @app.post("/api/crawl/result")
 def crawl_result(body: PageResult):
     return _crawl_reply(crawl.submit(body.id, body.status, body.final_url, body.html, body.error))
@@ -133,6 +139,11 @@ def reorder_watcher(watch_id: str, body: ReorderBody):
 @app.post("/api/watchers/{watch_id}/remove")
 def remove_watcher(watch_id: str):
     return watch.remove(watch_id)
+
+
+@app.post("/api/watchers/clear")
+def clear_watchers():
+    return watch.clear()
 
 
 class AutobenchBody(BaseModel):
@@ -321,6 +332,16 @@ def get_do_not_roster(league_id: str):
 @app.post("/api/league/{league_id}/do-not-roster")
 def post_do_not_roster(league_id: str, body: DoNotRosterBody):
     return store.set_do_not_roster(league_id, body.player_id, body.name, body.on)
+
+
+class PuntBody(BaseModel):
+    categories: list[str]
+
+
+@app.post("/api/league/{league_id}/punts")
+def post_punts(league_id: str, body: PuntBody):
+    """My team's punted categories in this league (Set lineups' punt price)."""
+    return store.set_punts(league_id, [c for c in body.categories if c in services.PUNTABLE])
 
 
 @app.get("/api/league/{league_id}/matchup")
