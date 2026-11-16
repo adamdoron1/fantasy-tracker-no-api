@@ -212,3 +212,7 @@ p.warn, li.warn { color: var(--warn); }
 .watch-row > .card { flex: 1 1 380px; min-width: 0; margin: 12px 0 0; }
 /* The lineup panel is as wide as its table; if that doesn't fit beside the form, it moves below at full width. */
 .watch-row > .card.roster { flex: 1 0 max-content; max-width: 100%; }
+
+/* Set lineups: a watched player where he stays if the condition is false, and where it would put him */
+tr.if-false td { color: var(--error); }
+tr.if-true td { color: var(--ok); font-style: italic; }

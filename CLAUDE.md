@@ -21,6 +21,11 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
 - Set lineups shows each player's Pricing-tab price next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
+- Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): planned on BN like
+  do-not-roster, and each plan (`/api/balance`, today or later) keeps an auto watcher (`auto: "ris"`,
+  `watch.sync_auto`, built by `services._ris_watchers`) that moves him in once he's in a verified starting lineup:
+  into an empty active spot, else in place of the cheapest planned starter (no game, then a later game, then lowest z).
+  The table shows each watched player in red where he stays and in green where the watcher would put him.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every

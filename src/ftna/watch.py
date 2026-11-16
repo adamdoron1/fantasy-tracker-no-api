@@ -358,6 +358,46 @@ def remove(watch_id: str) -> list[dict]:
     return watchers()
 
 
+def for_lineup(league_id: str, date: str) -> list[dict]:
+    """The lineup's watchers that can still act (watching, triggered or sending)."""
+    with _lock:
+        return [dict(w) for w in _load() if w["league_id"] == league_id and w["date"] == date and w["state"] in ACTIVE]
+
+
+def sync_auto(league_id: str, date: str, wanted: list[dict]) -> list[str]:
+    """Keep the lineup's "roster if starting" watchers (auto: "ris") in line with the plan.
+
+    wanted: watcher bodies (as for add) for the players to move in if verified starting. A watching
+    auto watcher that is no longer wanted, or now has a different spot or benched player, is removed;
+    missing ones are added after any watcher they clash with. One that already triggered, ran or ended
+    is left alone, and that player gets no new one that day. Returns why some couldn't be added.
+    """
+    want = {w["player_id"]: w for w in wanted}
+    with _lock:
+        mine = [w for w in _load() if w["league_id"] == league_id and w["date"] == date and w.get("auto") == "ris"]
+        settled = {w["player_id"] for w in mine if w["state"] != "watching"}
+        keep = set()
+        for w in mine:
+            if w["state"] != "watching":
+                continue
+            new = want.get(w["player_id"])
+            if new and new["slot"] == w["slot"] and (new.get("bench_id") or "") == (w.get("bench_id") or ""):
+                keep.add(w["player_id"])
+        stale = [w["id"] for w in mine if w["state"] == "watching" and w["player_id"] not in keep]
+        if stale:
+            _load()[:] = [w for w in _load() if w["id"] not in stale]
+            _save()
+    problems = []
+    for pid, w in want.items():
+        if pid in keep or pid in settled:
+            continue
+        try:
+            add({**w, "auto": "ris"}, place="last")
+        except ValueError as e:
+            problems.append(f"{w['player_name']}: no starting watcher ({e})")
+    return problems
+
+
 def clear() -> list[dict]:
     """Remove every watcher (a change already sent to Yahoo still finishes)."""
     with _lock:

@@ -16,7 +16,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from ftna import balance, names, stats_source, store
+from ftna import balance, names, stats_source, store, watch
 from ftna.config import DATA_DIR, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
 from ftna.crawl import ET, crawl
 from ftna.scraped_league import AllLeaguesPlayers, _number, league_data
@@ -812,6 +812,47 @@ def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int = 
     return {_normalize_name(n): round(float(v), 1) for n, v in zip(prices["Name"], price)}
 
 
+def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], assign: dict[str, str],
+                  slot_counts: dict[str, int]) -> list[dict]:
+    """Watcher bodies for the "roster if starting" players the plan leaves on BN: if he's in a verified
+    starting lineup, into an active spot the plan leaves empty, else in place of the planned starter
+    who costs least (no game first, then a game no earlier than his, then the lowest z)."""
+    used: dict[str, int] = {}
+    for slot in assign.values():
+        used[slot] = used.get(slot, 0) + 1
+    empty = [s for s in balance.ACTIVE for _ in range(max(0, slot_counts.get(s, 0) - used.get(s, 0)))]
+    taken: set[str] = set()
+    wanted = []
+    for p in players:
+        if not p["ris"] or p["locked"] or assign[p["player_id"]] != "BN" or not p["playing"] or p["out"]:
+            continue
+        body = {"league_id": lg["league_id"], "team_id": team_id, "date": date, "player_id": p["player_id"],
+                "player_name": p["name"], "nba_team": p["nba_team"], "player_status": p["status"],
+                "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
+                "trigger_name": p["name"], "trigger_team": p["nba_team"], "trigger": "starts", "every_min": 2}
+        spot = next((s for s in empty if s in p["options"]), None)
+        if spot:
+            empty.remove(spot)
+            wanted.append({**body, "slot": spot})
+            continue
+        start, _ = watch.game_start(p["nba_team"], date)
+        holders = [q for q in players if not q["ris"] and not q["locked"] and q["player_id"] not in taken
+                   and assign[q["player_id"]] in balance.ACTIVE and assign[q["player_id"]] in p["options"]]
+        if not holders:
+            continue
+
+        def cost(q: dict) -> tuple:
+            plays = q["playing"] and not q["out"]
+            q_start = watch.game_start(q["nba_team"], date)[0] if plays else None
+            return plays, bool(q_start and start and q_start < start), q["z"]
+
+        q = min(holders, key=cost)
+        taken.add(q["player_id"])
+        wanted.append({**body, "slot": assign[q["player_id"]], "bench_id": q["player_id"], "bench_name": q["name"],
+                       "bench_team": q["nba_team"]})
+    return wanted
+
+
 def balance_plans(date: str | None) -> dict:
     """A lineup for my team in every league read for the date: balanced in roto
     leagues, just filled with players who have a game in head-to-head ones.
@@ -828,6 +869,9 @@ def balance_plans(date: str | None) -> dict:
     # in the projection pool means he isn't expected to be among its best.
     z_unknown = min(z.values()) - 1 if z else 0.0
     do_not_roster = store.load_do_not_roster()
+    roster_if_starting = store.load_roster_if_starting()
+    today = datetime.now(ET).date().isoformat()
+    all_watchers = watch.watchers()
     saved_punts = store.load_punts()
     price_cache: dict[tuple, dict[str, float]] = {}
 
@@ -860,6 +904,10 @@ def balance_plans(date: str | None) -> dict:
             max_games = {s: {"played": 0, "max": n * per_slot} for s, n in slot_counts.items() if s in balance.ACTIVE}
             entry["warnings"].append("Maximum Games table not found; assuming no games used yet")
         players = []
+        ris = roster_if_starting.get(lg["league_id"], {})
+        # Moved in (or being moved in) by a watcher today: planned like anyone else from then on.
+        moved_in = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
+                    and w["slot"] != "BN" and w["state"] in ("triggered", "sending", "done")}
         for p in read["form"]["players"]:
             nba = _YAHOO_TO_ESPN.get(p["nba_team"], p["nba_team"])
             known = z.get(_normalize_name(names.to_stats_name(p["name"])))
@@ -870,11 +918,15 @@ def balance_plans(date: str | None) -> dict:
                 "z": z_unknown if known is None else known,
                 "has_stats": known is not None,
                 "dnr": p["player_id"] in do_not_roster.get(lg["league_id"], {}),
+                "ris": p["player_id"] in ris,
             })
         if not teams_playing and not any(p["opponent"] for p in players):
             entry["warnings"].append("No games found for this date in Yahoo's page or the NBA schedule")
         try:
-            result_plan = balance.plan(players, slot_counts, max_games)
+            # Roster-if-starting players are planned on BN, as do-not-roster ones, until a watcher moved them in.
+            result_plan = balance.plan(
+                [{**p, "dnr": p["dnr"] or (p["ris"] and p["player_id"] not in moved_in)} for p in players],
+                slot_counts, max_games)
         except ValueError as e:
             entry["warnings"].append(f"Couldn't plan: {e}")
             continue
@@ -887,11 +939,17 @@ def balance_plans(date: str | None) -> dict:
         entry["punts"] = punts
         price = prices_for(nteams, [])
         punt_price = prices_for(nteams, punts) if punts else {}
+        if date >= today:
+            wanted = _ris_watchers(lg, team_id, date, players, result_plan["assign"], slot_counts)
+            entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
+        entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
+                                                    "trigger", "trigger_name", "state", "auto")}
+                             for w in watch.for_lineup(lg["league_id"], date)]
         entry["players"] = []
         for p in players:
             key = _normalize_name(names.to_stats_name(p["name"]))
             entry["players"].append(
-                {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr")}
+                {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr", "ris")}
                 | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
                    "price": price.get(key), "punt_price": punt_price.get(key) if punts else None})
         if h2h:

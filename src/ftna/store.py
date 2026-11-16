@@ -2,6 +2,7 @@
 
 leagues/<league_id>.json   settings, teams, rosters and stat totals
 do_not_roster.json         per league, players the lineup planner always benches
+roster_if_starting.json    per league, players the planner benches unless verified starting (an auto watcher moves them in)
 punts.json                 per league, the categories my team punts (Set lineups punt price)
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
 standings_history/<league_id>.json  a roto league's standings, one snapshot per day
@@ -112,6 +113,30 @@ def set_do_not_roster(league_id: str, player_id: str, name: str, on: bool) -> di
     if not league:
         del lists[league_id]
     _write_json(DO_NOT_ROSTER_PATH, lists)
+    return league
+
+
+ROSTER_IF_STARTING_PATH = DATA_DIR / "roster_if_starting.json"
+
+
+def load_roster_if_starting() -> dict[str, dict[str, str]]:
+    """{league_id: {player_id: name}} of players to roster only once verified starting."""
+    if not ROSTER_IF_STARTING_PATH.exists():
+        return {}
+    return json.loads(ROSTER_IF_STARTING_PATH.read_text(encoding="utf-8"))
+
+
+def set_roster_if_starting(league_id: str, player_id: str, name: str, on: bool) -> dict[str, str]:
+    """Add or remove one player; returns the league's list."""
+    lists = load_roster_if_starting()
+    league = lists.setdefault(league_id, {})
+    if on:
+        league[player_id] = name
+    else:
+        league.pop(player_id, None)
+    if not league:
+        del lists[league_id]
+    _write_json(ROSTER_IF_STARTING_PATH, lists)
     return league
 
 

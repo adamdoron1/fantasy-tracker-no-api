@@ -1,6 +1,6 @@
 import { withFace } from "./dom.js";
 // A sortable table. columns: [{key, label, fmt?, cls?, render?, style?, player?}]; fmt is a name or a function,
-// style(row) returns inline CSS for the cell.
+// style(row) returns inline CSS for the cell; rowClass(row) a class for the whole row.
 const FORMATS = {
   int: (v) => Math.round(v).toLocaleString(),
   dec1: (v) => v.toFixed(1),
@@ -15,7 +15,7 @@ function show(value, fmt) {
   return String(value);
 }
 
-export function table(rows, columns, { highlight, onRow } = {}) {
+export function table(rows, columns, { highlight, onRow, rowClass } = {}) {
   const wrap = document.createElement("div");
   wrap.className = "table-wrap";
   let sortKey = null;
@@ -48,6 +48,7 @@ export function table(rows, columns, { highlight, onRow } = {}) {
     for (const row of sorted) {
       const tr = body.insertRow();
       if (highlight?.(row)) tr.className = "mine";
+      if (rowClass?.(row)) tr.classList.add(rowClass(row));
       if (onRow) {
         tr.classList.add("clickable");
         tr.onclick = () => onRow(row);

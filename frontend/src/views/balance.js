@@ -103,6 +103,32 @@ const INACTIVE = ["BN", "IL", "IL+", "NA"];
 const PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"];
 const money = (v) => (v === null || v === undefined ? "" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
 
+const SLOT_ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN", "IL", "IL+", "NA"];
+const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_starting: "isn't starting", starts: "starts" };
+
+// The players in planned-slot order, plus a row for each watcher's change: the watched player where it would
+// put him, right after the player it benches (or at the end of that position if the spot is empty).
+function planRows(l) {
+  const order = (s) => (SLOT_ORDER.includes(s) ? SLOT_ORDER.indexOf(s) : SLOT_ORDER.length);
+  const rows = (l.players || []).map((p) => ({ ...p }))
+    .sort((a, b) => order(a.planned) - order(b.planned));
+  const byId = Object.fromEntries(rows.map((p) => [p.player_id, p]));
+  for (const w of l.watchers || []) {
+    const p = byId[w.player_id];
+    if (!p) continue;
+    const when = w.trigger_name === w.player_name ? WHEN[w.trigger] || w.trigger
+      : `${w.trigger_name} ${WHEN[w.trigger] || w.trigger}`;
+    p.watched = p.watched ? `${p.watched} / ${when}` : when;
+    const ghost = { ...p, ghost: true, when, planned: w.slot, watched: null, benchedIf: null };
+    const holder = w.bench_id && byId[w.bench_id];
+    if (holder) holder.benchedIf = holder.benchedIf ? `${holder.benchedIf} / ${p.name} ${when}` : `${p.name} ${when}`;
+    let at = holder ? rows.indexOf(holder) : rows.findLastIndex((r) => !r.ghost && order(r.planned) <= order(w.slot));
+    while (rows[at + 1]?.ghost && rows[at + 1].planned === w.slot) at += 1; // after earlier ghosts of that spot
+    rows.splice(at + 1, 0, ghost);
+  }
+  return rows;
+}
+
 function leagueCard(l, redraw) {
   // Saves at once and re-plans from the last read; Yahoo isn't contacted.
   async function setDoNotRoster(p, on, box) {
@@ -143,7 +169,25 @@ function leagueCard(l, redraw) {
       h("input", { type: "checkbox", checked: (l.punts || []).includes(c), onchange: (e) => setPunt(c, e.target.checked, e.target) }),
       ` ${c} `))) : null;
   const punting = (l.punts || []).length > 0;
+  // Roster if starting: benched in the plan; a watcher moves him in once he's in a verified starting lineup.
+  async function setRosterIfStarting(p, on, box) {
+    try {
+      await post(`/api/league/${l.league_id}/roster-if-starting`, { player_id: p.player_id, name: p.name, on });
+    } catch (e) {
+      box.checked = !on;
+      notes[l.league_id] = { text: `Couldn't save roster-if-starting for ${p.name}: ${e.message}`, kind: "error" };
+      redraw();
+      return;
+    }
+    notes[l.league_id] = {
+      text: on ? `Saved: ${p.name} stays on BN unless he's in a verified starting lineup; a watcher moves him in then.`
+        : `Saved: ${p.name} is planned like anyone else again.`,
+      kind: "ok-text",
+    };
+    redraw();
+  }
   const note = notes[l.league_id];
+  const rows = planRows(l);
   const stuck = (l.players || []).filter((p) => p.dnr && !INACTIVE.includes(p.planned));
   const result = l.result && l.result.state !== "read"
     ? h("p", { class: l.result.state === "failed" ? "error" : "ok-text" }, l.result.message) : null;
@@ -179,13 +223,24 @@ function leagueCard(l, redraw) {
       { key: "after", label: "After today", fmt: pct, cls: "num strong" },
     ]) : null,
     puntBox,
-    l.players ? table(l.players, [
+    l.watchers?.length ? h("p", { class: "small muted" }, "A player with a watcher shows in ",
+      h("span", { class: "error" }, "red"), " where he stays if its condition doesn't happen, and in ",
+      h("span", { class: "ok-text" }, "green"), " where it would put him (after the player it benches).") : null,
+    l.players ? table(rows, [
       {
         key: "dnr", label: "Do not roster",
-        render: (p) => h("input", { type: "checkbox", checked: p.dnr, title: "Always keep him on BN in this league",
-          onchange: (e) => setDoNotRoster(p, e.target.checked, e.target) }),
+        render: (p) => (p.ghost ? "" : h("input", { type: "checkbox", checked: p.dnr, title: "Always keep him on BN in this league",
+          onchange: (e) => setDoNotRoster(p, e.target.checked, e.target) })),
       },
-      { key: "name", label: "Player", player: true, render: (p) => (p.dnr ? `${p.name} (do not roster)` : p.name) },
+      {
+        key: "ris", label: "Roster if starting",
+        render: (p) => (p.ghost ? "" : h("input", { type: "checkbox", checked: p.ris,
+          title: "Keep him on BN unless he's in a verified starting lineup (BasketballMonster); then a watcher puts him in. Saved for every day.",
+          onchange: (e) => setRosterIfStarting(p, e.target.checked, e.target) })),
+      },
+      { key: "name", label: "Player", player: true,
+        render: (p) => (p.ghost ? `${p.name} (if ${p.when})` : p.dnr ? `${p.name} (do not roster)`
+          : p.watched ? `${p.name} (unless ${p.watched})` : p.name) },
       { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
       { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "price", label: "Price", cls: "num", render: (p) => money(p.price),
@@ -193,7 +248,8 @@ function leagueCard(l, redraw) {
       ...(punting ? [{ key: "punt_price", label: `Punt $ (${l.punts.join(", ")})`, cls: "num strong", render: (p) => money(p.punt_price),
         style: (p) => (p.punt_price < 0 ? "color: var(--error)" : "") }] : []),
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },
-      { key: "planned", label: "Plan", cls: "strong", style: (p) => (p.planned !== p.slot ? "background: var(--mine)" : "") },
-    ]) : null,
+      { key: "planned", label: "Plan", cls: "strong", style: (p) => (!p.ghost && p.planned !== p.slot ? "background: var(--mine)" : ""),
+        render: (p) => (p.benchedIf ? `${p.planned} (BN if ${p.benchedIf})` : p.planned) },
+    ], { rowClass: (p) => (p.ghost ? "if-true" : p.watched ? "if-false" : "") }) : null,
   );
 }

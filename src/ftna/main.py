@@ -331,7 +331,17 @@ def get_do_not_roster(league_id: str):
 
 @app.post("/api/league/{league_id}/do-not-roster")
 def post_do_not_roster(league_id: str, body: DoNotRosterBody):
+    if body.on:  # the two marks exclude each other
+        store.set_roster_if_starting(league_id, body.player_id, body.name, False)
     return store.set_do_not_roster(league_id, body.player_id, body.name, body.on)
+
+
+@app.post("/api/league/{league_id}/roster-if-starting")
+def post_roster_if_starting(league_id: str, body: DoNotRosterBody):
+    """Bench him in the plan; a watcher moves him in once he's in a verified starting lineup."""
+    if body.on:
+        store.set_do_not_roster(league_id, body.player_id, body.name, False)
+    return store.set_roster_if_starting(league_id, body.player_id, body.name, body.on)
 
 
 class PuntBody(BaseModel):
