@@ -36,18 +36,25 @@ const dayMs = (d) => new Date(`${d}T12:00:00Z`).getTime();
 const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
 
 // series: [{team, color, mine, picked, points: [[date, value]]}]; picked teams are drawn thick, on top.
-function lineChart(title, series, dates, fmt, { reverse = false, note = "" } = {}) {
+// integer: roto points, with a grid line at every point and whole-number labels (as many as fit).
+function lineChart(title, series, dates, fmt, { reverse = false, note = "", integer = false } = {}) {
   const values = series.flatMap((x) => x.points.map((p) => p[1]));
   let lo = Math.min(...values);
   let hi = Math.max(...values);
   if (!values.length) lo = hi = 0;
-  if (lo === hi) {
-    lo -= 1;
-    hi += 1;
+  if (integer) {
+    lo = Math.floor(lo);
+    hi = Math.ceil(hi);
+    if (lo === hi) hi += 1;
+  } else {
+    if (lo === hi) {
+      lo -= 1;
+      hi += 1;
+    }
+    const padY = (hi - lo) * 0.05;
+    lo -= padY;
+    hi += padY;
   }
-  const padY = (hi - lo) * 0.05;
-  lo -= padY;
-  hi += padY;
   const t0 = dayMs(dates[0]);
   const t1 = dayMs(dates.at(-1));
   const x = (d) => (t0 === t1 ? (PAD.left + W - PAD.right) / 2 : PAD.left + ((dayMs(d) - t0) / (t1 - t0)) * (W - PAD.left - PAD.right));
@@ -58,10 +65,20 @@ function lineChart(title, series, dates, fmt, { reverse = false, note = "" } = {
   };
   const svg = s("svg", { class: "trendchart", viewBox: `0 0 ${W} ${H}`, role: "img" });
   svg.append(s("title", {}, title));
-  for (let i = 0; i <= 4; i += 1) {
-    const v = lo + ((hi - lo) * i) / 4;
-    svg.append(s("line", { class: "grid", x1: PAD.left, x2: W - PAD.right, y1: y(v), y2: y(v) }),
-      s("text", { class: "tick", x: PAD.left - 6, y: y(v) + 4, "text-anchor": "end" }, fmt(v)));
+  if (integer) {
+    // A label every `step` points, so labels stay at least 14 px apart.
+    const perPoint = (H - PAD.top - PAD.bottom) / (hi - lo);
+    const step = [1, 2, 5, 10, 20].find((k) => k * perPoint >= 14) || 50;
+    for (let v = lo; v <= hi; v += 1) {
+      svg.append(s("line", { class: "grid", x1: PAD.left, x2: W - PAD.right, y1: y(v), y2: y(v) }));
+      if (v % step === 0) svg.append(s("text", { class: "tick", x: PAD.left - 6, y: y(v) + 4, "text-anchor": "end" }, String(v)));
+    }
+  } else {
+    for (let i = 0; i <= 4; i += 1) {
+      const v = lo + ((hi - lo) * i) / 4;
+      svg.append(s("line", { class: "grid", x1: PAD.left, x2: W - PAD.right, y1: y(v), y2: y(v) }),
+        s("text", { class: "tick", x: PAD.left - 6, y: y(v) + 4, "text-anchor": "end" }, fmt(v)));
+    }
   }
   const labelDays = dates.length <= 6 ? dates : dates.filter((_, i) => i % Math.ceil(dates.length / 6) === 0);
   for (const d of labelDays) svg.append(s("text", { class: "tick", x: x(d), y: H - 8, "text-anchor": "middle" }, shortDate(d)));
@@ -127,10 +144,12 @@ export async function render(el, { leagueId, league }) {
       team: t.name, color: colors[t.team_id], mine: t.name === data.my_team, picked: picked.has(t.team_id),
       points: data.dates.filter((d) => t.days[d] && pick(t.days[d]) != null).map((d) => [d, pick(t.days[d])]),
     }));
-    const charts = [lineChart("Total roto points (per game)", series((day) => day.points.Total), data.dates, (v) => v.toFixed(1))];
+    // Roto points are whole numbers, or halves when teams tie.
+    const pts = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+    const charts = [lineChart("Total roto points (per game)", series((day) => day.points.Total), data.dates, pts, { integer: true })];
     for (const cat of data.categories) {
       if (mode === "points") {
-        charts.push(lineChart(cat, series((day) => day.points[cat]), data.dates, (v) => v.toFixed(1)));
+        charts.push(lineChart(cat, series((day) => day.points[cat]), data.dates, pts, { integer: true }));
         continue;
       }
       const perGame = basis === "per_game" && counting.has(cat);
