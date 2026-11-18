@@ -16,18 +16,19 @@ import * as playerWeights from "./views/player_weights.js";
 import * as watchers from "./views/watchers.js";
 import * as trends from "./views/trends.js";
 
+// main: the everyday tabs, on the left; the rest sit on the right under "Less interesting features".
 const VIEWS = [
-  { id: "standings", label: "Standings", view: standings },
-  { id: "trends", label: "Trends", view: trends },
+  { id: "standings", label: "Standings", view: standings, main: true },
+  { id: "trends", label: "Trends", view: trends, main: true },
+  { id: "pricing", label: "Pricing", view: pricing, main: true },
+  { id: "lineup", label: "Lineup", view: lineup, main: true },
+  { id: "watchers", label: "Watchers", view: watchers, main: true },
   { id: "teamz", label: "Team z", view: teamz },
   { id: "projections", label: "Projections", view: projections },
   { id: "trade", label: "Trade", view: trade },
   { id: "pickups", label: "Pickups", view: pickups },
-  { id: "pricing", label: "Pricing", view: pricing },
   { id: "schedule", label: "Schedule", view: schedule },
-  { id: "lineup", label: "Lineup", view: lineup },
   { id: "matchup", label: "Matchup", view: matchup },
-  { id: "watchers", label: "Watchers", view: watchers },
   { id: "weights", label: "Player weights", view: playerWeights, global: true },
   { id: "data", label: "NBA data", view: data, global: true },
 ];
@@ -56,20 +57,31 @@ function notice(text, kind = "warn") {
 }
 
 function drawTabs() {
-  $("tabs").replaceChildren(
-    ...VIEWS.map((v) => {
-      const b = document.createElement("button");
-      b.textContent = v.label;
-      b.className = v.id === state.tab ? "active" : "";
-      b.onclick = () => {
-        state.tab = v.id;
-        localStorage.setItem("ftna.tab", v.id);
-        drawTabs();
-        render();
-      };
-      return b;
-    }),
-  );
+  const button = (v) => {
+    const b = document.createElement("button");
+    b.textContent = v.label;
+    b.className = v.id === state.tab ? "active" : "";
+    b.onclick = () => {
+      state.tab = v.id;
+      localStorage.setItem("ftna.tab", v.id);
+      drawTabs();
+      render();
+    };
+    return b;
+  };
+  const group = (views, cls) => {
+    const g = document.createElement("div");
+    g.className = `tab-group ${cls}`;
+    g.append(...views.map(button));
+    return g;
+  };
+  const more = document.createElement("div");
+  more.className = "tab-more";
+  const label = document.createElement("div");
+  label.className = "tab-label";
+  label.textContent = "Less interesting features";
+  more.append(label, group(VIEWS.filter((v) => !v.main), "other"));
+  $("tabs").replaceChildren(group(VIEWS.filter((v) => v.main), "main"), more);
 }
 
 function render() {

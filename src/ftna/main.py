@@ -375,7 +375,7 @@ class PricingBody(BaseModel):
     league_id: str | None = None
     free_agents_only: bool = False
     projection_weight_games: float | None = None  # None: the saved setting
-    max_overweight: float = 0.5  # DraftUtils' correlation weighting under a punt; 0 = equal weights
+    max_overweight: float = 0.0  # DraftUtils' correlation weighting under a punt; 0 = equal weights
     per_player_weights: bool = False  # apply the Player weights tab's overrides
 
 

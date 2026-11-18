@@ -43,7 +43,7 @@ export async function render(el, { leagueId }) {
   const punts = new Set();
   const minGames = h("input", { type: "number", min: 0, value: 5, class: "narrow" });
   const freeOnly = h("input", { type: "checkbox" });
-  const overweight = h("input", { type: "number", min: 0, step: 0.1, value: 0.5, class: "narrow" });
+  const overweight = h("input", { type: "number", min: 0, step: 0.1, value: 0, class: "narrow" });
   const perPlayer = h("input", { type: "checkbox" });
   const search = h("input", { type: "search", placeholder: "Search player", oninput: () => draw() });
   const out = h("div");

@@ -4,9 +4,9 @@ import { get } from "../api.js";
 import { h, load } from "../dom.js";
 
 const SVG = "http://www.w3.org/2000/svg";
-const W = 460;
-const H = 240;
-const PAD = { left: 48, right: 12, top: 12, bottom: 28 };
+const W = 640;
+const H = 340;
+const PAD = { left: 48, right: 120, top: 12, bottom: 28 }; // right: room for the team names
 const PCT = new Set(["FG%", "FT%"]);
 
 function s(tag, attrs = {}, ...children) {
@@ -33,6 +33,9 @@ function setPref(key, value) {
 }
 
 const dayMs = (d) => new Date(`${d}T12:00:00Z`).getTime();
+const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+const RANGES = [["all", "All"], ["month", "Last month"], ["week", "Last week"], ["custom", "Dates"]];
 const shortDate = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
 
 // series: [{team, color, mine, picked, points: [[date, value]]}]; picked teams are drawn thick, on top.
@@ -82,12 +85,28 @@ function lineChart(title, series, dates, fmt, { reverse = false, note = "", inte
   }
   const labelDays = dates.length <= 6 ? dates : dates.filter((_, i) => i % Math.ceil(dates.length / 6) === 0);
   for (const d of labelDays) svg.append(s("text", { class: "tick", x: x(d), y: H - 8, "text-anchor": "middle" }, shortDate(d)));
-  // My team last, so it's drawn on top.
+  // Each line's team name at its right end, nudged apart so names never overlap (at least GAP apart).
+  const GAP = 13;
+  const labels = series.filter((sr) => sr.points.length).map((sr) => {
+    const [d, v] = sr.points.at(-1);
+    return { sr, x: x(d) + 6, y: y(v) + 4 };
+  }).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i += 1) labels[i].y = Math.max(labels[i].y, labels[i - 1].y + GAP);
+  const bottom = H - PAD.bottom + 4;
+  if (labels.length && labels.at(-1).y > bottom) {
+    labels.at(-1).y = bottom;
+    for (let i = labels.length - 2; i >= 0; i -= 1) labels[i].y = Math.min(labels[i].y, labels[i + 1].y - GAP);
+  }
+  const labelOf = new Map(labels.map((l) => [l.sr, l]));
+  const short = (name) => (name.length > 16 ? `${name.slice(0, 15)}…` : name);
+  // Picked teams last, so they're drawn on top.
   for (const sr of [...series].sort((a, b) => a.picked - b.picked)) {
     const g = s("g", { class: `team${sr.picked ? " picked" : ""}`, style: `--c: ${sr.color}` });
     g.append(s("title", {}, `${sr.team}\n${sr.points.map(([d, v]) => `${shortDate(d)}: ${fmt(v)}`).join("\n")}`));
     if (sr.points.length > 1) g.append(s("polyline", { points: sr.points.map(([d, v]) => `${x(d)},${y(v)}`).join(" ") }));
     for (const [d, v] of sr.points) g.append(s("circle", { cx: x(d), cy: y(v), r: sr.points.length > 1 ? 2 : 3.5 }));
+    const l = labelOf.get(sr);
+    if (l) g.append(s("text", { class: "name", x: l.x, y: l.y }, short(sr.team)));
     svg.append(g);
   }
   return h("div", { class: "card trend" }, h("h3", {}, title), note ? h("p", { class: "muted small" }, note) : null, svg);
@@ -105,6 +124,9 @@ export async function render(el, { leagueId, league }) {
   }
   let mode = pref("ftna.trendsMode", "points"); // points | stats
   let basis = pref("ftna.trendsBasis", "totals"); // totals | per_game
+  let range = pref("ftna.trendsRange", "all"); // all | month | week | custom
+  let from = pref("ftna.trendsFrom", data.dates[0]);
+  let to = pref("ftna.trendsTo", data.dates.at(-1));
   const counting = new Set(data.counting);
   const colors = Object.fromEntries(data.teams.map((t, i) => [t.team_id, `var(--team-${(i % 12) + 1})`]));
   const body = h("div");
@@ -128,10 +150,21 @@ export async function render(el, { leagueId, league }) {
   }
 
   function draw() {
+    const dateBox = (value, onPick) => h("input", { type: "date", value, min: data.dates[0], max: data.dates.at(-1),
+      onchange: (e) => { if (e.target.value) { onPick(e.target.value); draw(); } } });
     controls.replaceChildren(
       seg([["points", "Roto points"], ["stats", "Stat values"]], mode, (v) => { mode = v; setPref("ftna.trendsMode", v); draw(); }),
       mode === "stats" ? seg([["totals", "Season totals"], ["per_game", "Per game"]], basis, (v) => { basis = v; setPref("ftna.trendsBasis", v); draw(); }) : null,
+      seg(RANGES, range, (v) => { range = v; setPref("ftna.trendsRange", v); draw(); }),
+      range === "custom" ? h("span", { class: "nowrap" },
+        dateBox(from, (v) => { from = v; setPref("ftna.trendsFrom", v); }), " to ",
+        dateBox(to, (v) => { to = v; setPref("ftna.trendsTo", v); })) : null,
     );
+    // The days shown: the last 7 or 30 days up to today, or the chosen dates (inclusive).
+    const back = (days) => isoDay(dayMs(todayET()) - days * 86400000);
+    const [lo, hi] = range === "week" ? [back(6), "9999"] : range === "month" ? [back(29), "9999"]
+      : range === "custom" ? [from <= to ? from : to, from <= to ? to : from] : ["", "9999"];
+    const dates = data.dates.filter((d) => d >= lo && d <= hi);
     const legend = h("div", { class: `trend-legend${picked.size ? " some" : ""}` }, data.teams.map((t) => h("label", { class: t.name === data.my_team ? "strong" : "" },
       h("input", { type: "checkbox", checked: picked.has(t.team_id), onchange: (e) => {
         if (e.target.checked) picked.add(t.team_id);
@@ -142,14 +175,14 @@ export async function render(el, { leagueId, league }) {
       h("i", { style: `background: ${colors[t.team_id]}` }), t.name)));
     const series = (pick) => data.teams.map((t) => ({
       team: t.name, color: colors[t.team_id], mine: t.name === data.my_team, picked: picked.has(t.team_id),
-      points: data.dates.filter((d) => t.days[d] && pick(t.days[d]) != null).map((d) => [d, pick(t.days[d])]),
+      points: dates.filter((d) => t.days[d] && pick(t.days[d]) != null).map((d) => [d, pick(t.days[d])]),
     }));
     // Roto points are whole numbers, or halves when teams tie.
     const pts = (v) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
-    const charts = [lineChart("Total roto points (per game)", series((day) => day.points.Total), data.dates, pts, { integer: true })];
+    const charts = [lineChart("Total roto points (per game)", series((day) => day.points.Total), dates, pts, { integer: true })];
     for (const cat of data.categories) {
       if (mode === "points") {
-        charts.push(lineChart(cat, series((day) => day.points[cat]), data.dates, pts, { integer: true }));
+        charts.push(lineChart(cat, series((day) => day.points[cat]), dates, pts, { integer: true }));
         continue;
       }
       const perGame = basis === "per_game" && counting.has(cat);
@@ -159,8 +192,12 @@ export async function render(el, { leagueId, league }) {
         return perGame ? (day.gp ? v / day.gp : null) : v;
       };
       const fmt = PCT.has(cat) ? (v) => v.toFixed(3).replace(/^0/, "") : perGame ? (v) => v.toFixed(2) : (v) => Math.round(v).toLocaleString();
-      charts.push(lineChart(perGame ? `${cat} per game` : cat, series(pick), data.dates, fmt,
+      charts.push(lineChart(perGame ? `${cat} per game` : cat, series(pick), dates, fmt,
         { reverse: cat === "TO", note: cat === "TO" ? "Fewer is better: the axis is flipped, so better is still up." : "" }));
+    }
+    if (!dates.length) {
+      body.replaceChildren(legend, h("p", { class: "muted" }, `No saved standings in this range. They run from ${shortDate(data.dates[0])} to ${shortDate(data.dates.at(-1))}.`));
+      return;
     }
     body.replaceChildren(legend, h("div", { class: `trend-grid${picked.size ? " some" : ""}` }, charts));
   }

@@ -427,7 +427,7 @@ def free_agents(league_id: str) -> list[dict]:
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
             league_id: str | None, free_agents_only: bool, projection_weight_games: float | None = None,
-            max_overweight: float = 0.5, per_player_weights: bool = False) -> dict:
+            max_overweight: float = 0.0, per_player_weights: bool = False) -> dict:
     """Player prices, with each player's z-score and dollar value per category.
 
     Under a punt, categories are weighted as in DraftUtils: punted ones get no weight, and the others
@@ -797,7 +797,7 @@ PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"]
 
 
 def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int = 5) -> dict[str, float]:
-    """The Pricing tab's prices (its defaults: min 5 games, $200, overweight 0.5, no player weights),
+    """The Pricing tab's prices (its defaults: min 5 games, $200, overweight 0, no player weights),
     by normalized name; with punts, priced under that punt.
 
     The Pricing tab puts everyone past the top 120 at $1 or $0; here they stay on the same line as
@@ -805,7 +805,7 @@ def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int = 
     """
     frame = stats_source.pricing_frame(min_games, None, False)
     prices = shared.pricing_manager.calculate_prices(
-        frame, nteams=nteams, budget=200, use_iterative=True, punt_categories=punts or None, max_overweight=0.5)
+        frame, nteams=nteams, budget=200, use_iterative=True, punt_categories=punts or None, max_overweight=0.0)
     above = prices["Price"] > 1
     slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
     price = np.where(above, prices["Price"], slope * prices["Total_Z"] + intercept)
