@@ -398,6 +398,15 @@ def sync_auto(league_id: str, date: str, wanted: list[dict]) -> list[str]:
     return problems
 
 
+def clear_past() -> list[dict]:
+    """Remove the watchers of days before today (New York); today's and later ones stay."""
+    today = datetime.now(ET).date().isoformat()
+    with _lock:
+        _load()[:] = [w for w in _load() if w["date"] >= today]
+        _save()
+    return watchers()
+
+
 def clear() -> list[dict]:
     """Remove every watcher (a change already sent to Yahoo still finishes)."""
     with _lock:

@@ -73,7 +73,7 @@ function lineChart(title, series, dates, fmt, { reverse = false, note = "", inte
     const perPoint = (H - PAD.top - PAD.bottom) / (hi - lo);
     const step = [1, 2, 5, 10, 20].find((k) => k * perPoint >= 14) || 50;
     for (let v = lo; v <= hi; v += 1) {
-      svg.append(s("line", { class: "grid", x1: PAD.left, x2: W - PAD.right, y1: y(v), y2: y(v) }));
+      svg.append(s("line", { class: v % 5 === 0 ? "grid five" : "grid", x1: PAD.left, x2: W - PAD.right, y1: y(v), y2: y(v) }));
       if (v % step === 0) svg.append(s("text", { class: "tick", x: PAD.left - 6, y: y(v) + 4, "text-anchor": "end" }, String(v)));
     }
   } else {

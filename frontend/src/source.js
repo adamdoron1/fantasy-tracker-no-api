@@ -73,6 +73,18 @@ export async function showFreshness(leagues) {
   else if (staleLeagues.length) left.push(`Refresh from Yahoo (${staleLeagues.map((l) => l.name).join(", ")})`);
   if (!isToday(status?.refreshed_at)) left.push("Refresh NBA data");
   el.className = `freshness ${left.length ? "stale" : "fresh"}`;
+  // The buttons themselves: red until done since 3am, then green.
+  const yahooFresh = leagues.length > 0 && !staleLeagues.length;
+  const nbaFresh = isToday(status?.refreshed_at);
+  for (const [id, fresh] of [["refresh-all", yahooFresh], ["refresh-nba", nbaFresh]]) {
+    const b = $(id);
+    if (!b) continue;
+    b.classList.toggle("is-stale", !fresh);
+    b.classList.toggle("is-fresh", fresh);
+    b.dataset.baseTitle ??= b.title;
+    const note = fresh ? "Up to date: refreshed since 3am New York" : "Not refreshed since 3am New York";
+    b.title = b.dataset.baseTitle ? `${b.dataset.baseTitle}\n${note}` : note;
+  }
   el.textContent = left.length ? `Not updated since 3am New York: ${left.join(" · ")}` : "Data up to date";
   el.title = `Up to date means refreshed after ${new Date(lastCutoff()).toLocaleString()} (3am New York).\n`
     + `Yahoo: ${leagues.map((l) => `${l.name} ${l.fetched_at ? new Date(l.fetched_at).toLocaleString() : "never"}`).join("; ")}\n`

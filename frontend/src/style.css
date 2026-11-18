@@ -14,6 +14,7 @@
   --error-bg: #fdecea;
   --cell-on: #dff3e8;
   --cell-bench: #f1f2f4;
+  --on-status: #ffffff; /* text on a red / green button */
   --team-1: #2a78d6; --team-2: #eb6834; --team-3: #1baf7a; --team-4: #eda100;
   --team-5: #e87ba4; --team-6: #008300; --team-7: #6250d6; --team-8: #e34948;
   --team-9: #a0662a; --team-10: #5d7489; --team-11: #7d8a12; --team-12: #a13d96;
@@ -37,6 +38,7 @@
     --error-bg: #3d1d1b;
     --cell-on: #1f3a2c;
     --cell-bench: #262c37;
+    --on-status: #12151b;
     --team-1: #3987e5; --team-2: #d95926; --team-3: #199e70; --team-4: #c98500;
     --team-5: #d55181; --team-6: #008300; --team-7: #9085e9; --team-8: #e66767;
     --team-9: #b77a3a; --team-10: #8299ae; --team-11: #96a32a; --team-12: #c066b5;
@@ -68,6 +70,9 @@ button.secondary, .segmented button, .tabs button {
   color: var(--text);
   border-color: var(--border);
 }
+/* Header refresh buttons: red until refreshed since 3am New York, then green. */
+button.is-stale, button.secondary.is-stale { background: var(--error); border-color: var(--error); color: var(--on-status); }
+button.is-fresh, button.secondary.is-fresh { background: var(--ok); border-color: var(--ok); color: var(--on-status); }
 button:disabled { opacity: 0.5; cursor: default; }
 button.link { border: 0; background: none; color: var(--muted); padding: 0 4px; }
 
@@ -193,6 +198,7 @@ table.compact th, table.compact td { padding: 4px 10px; }
 .trend h3 { margin: 0 0 4px; }
 .trendchart { display: block; width: 100%; height: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .trendchart line.grid { stroke: var(--border); }
+.trendchart line.grid.five { stroke: var(--muted); stroke-width: 1.5; opacity: 0.6; }
 .trendchart text.tick { fill: var(--muted); }
 .trendchart g.team { color: var(--c); }
 .trendchart g.team polyline { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; }
@@ -218,6 +224,8 @@ p.warn, li.warn { color: var(--warn); }
 .watch-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 .watch-row > .card { flex: 1 1 380px; min-width: 0; margin: 12px 0 0; }
 /* The lineup panel is as wide as its table; if that doesn't fit beside the form, it moves below at full width. */
+.card.emphasis { border: 2px solid var(--accent); box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 18%, transparent); }
+.card.emphasis h3 { color: var(--accent); }
 .watch-row > .card.roster { flex: 1 0 max-content; max-width: 100%; }
 
 /* Set lineups: a watched player where he stays if the condition is false, and where it would put him */

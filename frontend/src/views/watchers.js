@@ -122,7 +122,7 @@ export async function render(el, { leagueId, league }) {
 
   let form;
   if (!lineup.players) {
-    form = h("div", { class: "card" },
+    form = h("div", { class: "card emphasis" },
       message("Load your lineup from Yahoo first, to pick the player and slot."),
       h("button", { onclick: readYahoo }, "Load from Yahoo"));
   } else {
@@ -179,7 +179,7 @@ export async function render(el, { leagueId, league }) {
       }), status);
     }
 
-    form = h("div", { class: "card" },
+    form = h("div", { class: "card emphasis" },
       h("h3", {}, `New watcher · ${league?.name || ""}`),
       h("div", { class: "controls" }, "When ", trigger, h("datalist", { id: "watch-names" }, names.map((n) => h("option", { value: n }))),
         " (", triggerTeam, ") is ", kind),
@@ -213,6 +213,7 @@ export async function render(el, { leagueId, league }) {
             drawList();
           } }), ` → ${w.slot}${w.bench_name ? ` (${w.bench_name} out)` : ""}${w.state === "done" ? " ✓" : ""}`);
       }
+      if (ACTIVE.has(p.slot)) return ""; // already in an active spot: nothing to move him into
       if (lineup.date !== todayET()) return h("span", { class: "muted", title: "This lineup isn't today's: refresh from Yahoo first" }, "refresh first");
       const options = spotsFor(p);
       if (!options.length || !p.opponent) return h("span", { class: "muted" }, p.opponent ? "no spot" : "no game");
@@ -319,6 +320,7 @@ export async function render(el, { leagueId, league }) {
     const groupSize = (w) => rows.filter((o) => o.league_id === w.league_id && o.date === w.date).length;
     const reorder = async (w, step) => { await post(`/api/watchers/${w.id}/reorder`, { step }); drawList(); };
     listBox.replaceChildren(rows.length ? table(rows, [
+      { key: "x", label: "", render: (w) => h("button", { class: "secondary", onclick: async () => { await post(`/api/watchers/${w.id}/remove`); drawList(); } }, "Remove") },
       { key: "league_id", label: "League", render: (w) => leagueName[w.league_id] || w.league_id },
       { key: "date", label: "Day" },
       { key: "priority", label: "Priority", render: (w) => (groupSize(w) < 2 ? "" : h("span", { class: "nowrap", title: "If watchers of the same lineup clash, the lower number wins" },
@@ -335,7 +337,6 @@ export async function render(el, { leagueId, league }) {
         title: w.deadline && w.deadline !== w.game_start ? `${w.bench_name}'s game starts first; after it he's locked in ${w.slot}` : `${w.player_name}'s game starts`,
       }, time(w.deadline || w.game_start)) },
       { key: "log", label: "Last event", render: (w) => h("span", { class: "small", title: (w.log || []).join("\n") }, (w.log || []).at(-1) || "") },
-      { key: "x", label: "", render: (w) => h("button", { class: "secondary", onclick: async () => { await post(`/api/watchers/${w.id}/remove`); drawList(); } }, "Remove") },
     ]) : message("No watchers yet."));
     if (el.isConnected) timer = setTimeout(drawList, 15000);
   }
@@ -343,11 +344,16 @@ export async function render(el, { leagueId, league }) {
   el.replaceChildren(h("div", { class: "view-head" }, h("h2", {}, "Lineup watchers")), abCard, intro, intro2,
     h("div", { class: "watch-row" }, form, lineup.players ? rosterBox : null), status,
     h("div", { class: "view-head" }, h("h3", {}, "Watchers (all leagues)"),
-      h("button", { class: "secondary", onclick: async () => {
-        if (!confirm("Remove every watcher in every league? This can't be undone.")) return;
-        await post("/api/watchers/clear");
-        drawList();
-      } }, "Clear all")),
+      h("div", { class: "controls" },
+        h("button", { class: "secondary", title: "Remove the watchers of days before today (New York); today's and later ones stay", onclick: async () => {
+          await post("/api/watchers/clear-past");
+          drawList();
+        } }, "Clear watchers before today"),
+        h("button", { class: "secondary", onclick: async () => {
+          if (!confirm("Remove every watcher in every league? This can't be undone.")) return;
+          await post("/api/watchers/clear");
+          drawList();
+        } }, "Clear all"))),
     listBox);
   drawList();
 }

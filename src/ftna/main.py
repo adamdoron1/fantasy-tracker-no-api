@@ -143,6 +143,11 @@ def remove_watcher(watch_id: str):
     return watch.remove(watch_id)
 
 
+@app.post("/api/watchers/clear-past")
+def clear_past_watchers():
+    return watch.clear_past()
+
+
 @app.post("/api/watchers/clear")
 def clear_watchers():
     return watch.clear()
