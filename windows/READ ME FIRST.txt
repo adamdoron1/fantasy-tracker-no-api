@@ -1,0 +1,43 @@
+FANTASY TRACKER FOR WINDOWS
+===========================
+
+BEFORE YOU START
+- Windows 10 or 11 and an internet connection.
+- Google Chrome, signed in to your Yahoo account: open
+  https://basketball.fantasysports.yahoo.com in Chrome and check that you see your leagues.
+  (No Chrome? The installer opens its download page.)
+
+INSTALL (once, about 5 minutes)
+1. If you are looking at this file inside the zip: close it, right-click the zip,
+   choose "Extract All...", click "Extract", and open the folder that appears.
+2. Double-click "Install Fantasy Tracker".
+   If Windows says "Windows protected your PC": click "More info", then "Run anyway".
+3. A black window walks you through everything. Near the end it opens Chrome and
+   tells you exactly what to click to add the Fantasy Tracker extension.
+4. When it says ALL DONE, there is a "Fantasy Tracker" icon on your desktop.
+   You can delete the zip and the extracted folder now.
+
+EVERY DAY
+- Double-click "Fantasy Tracker" on the desktop. A black window opens, then the app
+  opens in Chrome.
+- Keep the black window open (minimize it). Closing it stops the app, including
+  lineup watchers and auto-bench.
+- The first time in the app: click "Refresh NBA data", then "Refresh from Yahoo".
+  After that, refresh both once a day.
+
+UPDATING TO A NEW VERSION
+- Extract the new zip and double-click "Install Fantasy Tracker" again.
+  Your leagues, watchers and settings are kept.
+- At the extension step, just click the round reload arrow on the Fantasy Tracker card.
+- If the app ever shows a note that the Chrome extension is out of date, do the same.
+
+IF SOMETHING GOES WRONG
+- Take a screenshot of the black window (and of the app if it shows a message) and send it.
+- "Chrome extension not detected" in the app: open chrome://extensions in Chrome and check
+  "Fantasy tracker - Yahoo reader" is there and switched on; click its reload arrow; reload the app.
+- The app lives in %LOCALAPPDATA%\FantasyTracker (paste that into File Explorer's address bar);
+  your data is in its "data" folder.
+
+REMOVING IT
+- Delete the "Fantasy Tracker" desktop icon, the folder %LOCALAPPDATA%\FantasyTracker,
+  and in Chrome: chrome://extensions, "Fantasy tracker - Yahoo reader", Remove.
