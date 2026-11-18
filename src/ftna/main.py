@@ -1,5 +1,7 @@
 """FastAPI backend: the crawl endpoints the extension uses, and the feature endpoints the app uses."""
+import json
 import logging
+import os
 from dataclasses import asdict
 
 import uvicorn
@@ -440,13 +442,21 @@ def data_status():
             "refreshed_at": services.nba_refreshed_at()}
 
 
+@app.get("/api/meta")
+def meta():
+    """The extension version this app was shipped with: the page tells you to reload an older one."""
+    manifest = json.loads((ROOT / "extension" / "manifest.json").read_text(encoding="utf-8"))
+    return {"extension_version": manifest["version"]}
+
+
 dist = ROOT / "frontend" / "dist"
 if dist.exists():
     app.mount("/", StaticFiles(directory=dist, html=True), name="app")
 
 
 def run():
-    uvicorn.run("ftna.main:app", host=HOST, port=PORT)
+    # FTNA_ACCESS_LOG=0 (the Windows start script): no line per request in the window.
+    uvicorn.run("ftna.main:app", host=HOST, port=PORT, access_log=os.environ.get("FTNA_ACCESS_LOG", "1") != "0")
 
 
 if __name__ == "__main__":

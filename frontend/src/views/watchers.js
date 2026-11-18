@@ -56,7 +56,7 @@ export async function render(el, { leagueId, league }) {
     + "into the spot you chose, benching the player in it (none if it's empty), with no confirmation. If the "
     + "lineup has changed by then, it uses an empty spot of that position, or does nothing rather than bench "
     + "someone else. It stops when your player's game starts. It needs the "
-    + "backend running and Chrome open with the extension; the Mac must stay awake.");
+    + "backend running and Chrome open with the extension; the computer must stay awake.");
 
   // Reads today's lineup from Yahoo; the page redraws when the extension is done.
   async function readYahoo() {

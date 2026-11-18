@@ -33,10 +33,10 @@ const VIEWS = [
 ];
 
 const $ = (id) => document.getElementById(id);
-// The extension only runs in Chrome on the Mac, where the page is opened at localhost.
-const onThisMac = ["localhost", "127.0.0.1"].includes(location.hostname);
-// Yahoo refreshes need the extension, so their buttons only show on the Mac.
-if (!onThisMac) $("refresh-league").hidden = $("refresh-all").hidden = true;
+// The extension only runs in Chrome on the computer running the app, where the page is opened at localhost.
+const onThisComputer = ["localhost", "127.0.0.1"].includes(location.hostname);
+// Yahoo refreshes need the extension, so their buttons only show there.
+if (!onThisComputer) $("refresh-league").hidden = $("refresh-all").hidden = true;
 const state = {
   leagues: [],
   leagueId: localStorage.getItem("ftna.league"),
@@ -117,9 +117,9 @@ $("league").onchange = (e) => {
 
 function refresh(leagues) {
   if (!state.hasExtension) {
-    notice(onThisMac
+    notice(onThisComputer
       ? "The Chrome extension isn't answering. Load the extension/ folder at chrome://extensions, then reload this page."
-      : "Refreshing from Yahoo runs in Chrome on your Mac (open the app there at localhost).", "error");
+      : "Refreshing from Yahoo runs in Chrome on the computer running the app (open it there at localhost).", "error");
     return;
   }
   $("refresh-all").disabled = $("refresh-league").disabled = true;
@@ -200,9 +200,17 @@ if ((await get("/api/data/status").catch(() => null))?.state === "running") {
   $("refresh-nba").disabled = true;
   pollNba();
 }
-state.hasExtension = await detectExtension();
+const hello = await detectExtension();
+state.hasExtension = Boolean(hello);
 if (!state.hasExtension) {
-  notice(onThisMac
+  notice(onThisComputer
     ? "Chrome extension not detected. Load the extension/ folder at chrome://extensions to refresh from Yahoo."
-    : "Refreshing from Yahoo and changing lineups run in Chrome on your Mac; here you can view and plan.");
+    : "Refreshing from Yahoo and changing lineups run in Chrome on the computer running the app; here you can view and plan.");
+} else {
+  // An app update can bring a new extension, which Chrome only picks up when it's reloaded.
+  const want = (await get("/api/meta").catch(() => null))?.extension_version;
+  if (want && hello.version !== want) {
+    notice(`The Chrome extension is out of date (${hello.version || "older"}; this app needs ${want}). In Chrome, open `
+      + "chrome://extensions, click the round reload arrow on “Fantasy tracker – Yahoo reader”, then reload this page.");
+  }
 }

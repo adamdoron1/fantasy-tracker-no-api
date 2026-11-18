@@ -812,45 +812,19 @@ def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int = 
     return {_normalize_name(n): round(float(v), 1) for n, v in zip(prices["Name"], price)}
 
 
-def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], assign: dict[str, str],
-                  slot_counts: dict[str, int]) -> list[dict]:
-    """Watcher bodies for the "roster if starting" players the plan leaves on BN: if he's in a verified
-    starting lineup, into an active spot the plan leaves empty, else in place of the planned starter
-    who costs least (no game first, then a game no earlier than his, then the lowest z)."""
-    used: dict[str, int] = {}
-    for slot in assign.values():
-        used[slot] = used.get(slot, 0) + 1
-    empty = [s for s in balance.ACTIVE for _ in range(max(0, slot_counts.get(s, 0) - used.get(s, 0)))]
-    taken: set[str] = set()
-    wanted = []
-    for p in players:
-        if not p["ris"] or p["locked"] or assign[p["player_id"]] != "BN" or not p["playing"] or p["out"]:
-            continue
-        body = {"league_id": lg["league_id"], "team_id": team_id, "date": date, "player_id": p["player_id"],
-                "player_name": p["name"], "nba_team": p["nba_team"], "player_status": p["status"],
-                "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
-                "trigger_name": p["name"], "trigger_team": p["nba_team"], "trigger": "starts", "every_min": 2}
-        spot = next((s for s in empty if s in p["options"]), None)
-        if spot:
-            empty.remove(spot)
-            wanted.append({**body, "slot": spot})
-            continue
-        start, _ = watch.game_start(p["nba_team"], date)
-        holders = [q for q in players if not q["ris"] and not q["locked"] and q["player_id"] not in taken
-                   and assign[q["player_id"]] in balance.ACTIVE and assign[q["player_id"]] in p["options"]]
-        if not holders:
-            continue
+RESERVE_Z = 100.0  # added to a roster-if-starting player's z so the planner gives him an active spot first
 
-        def cost(q: dict) -> tuple:
-            plays = q["playing"] and not q["out"]
-            q_start = watch.game_start(q["nba_team"], date)[0] if plays else None
-            return plays, bool(q_start and start and q_start < start), q["z"]
 
-        q = min(holders, key=cost)
-        taken.add(q["player_id"])
-        wanted.append({**body, "slot": assign[q["player_id"]], "bench_id": q["player_id"], "bench_name": q["name"],
-                       "bench_team": q["nba_team"]})
-    return wanted
+def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], reserved: dict[str, str]) -> list[dict]:
+    """Watcher bodies for the roster-if-starting players: if he's in a verified starting lineup, into
+    the active spot the plan keeps empty for him (reserved: {player_id: slot}), so nobody is benched."""
+    by_id = {p["player_id"]: p for p in players}
+    return [{"league_id": lg["league_id"], "team_id": team_id, "date": date, "player_id": pid,
+             "player_name": by_id[pid]["name"], "nba_team": by_id[pid]["nba_team"],
+             "player_status": by_id[pid]["status"], "slot": slot,
+             "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
+             "trigger_name": by_id[pid]["name"], "trigger_team": by_id[pid]["nba_team"], "trigger": "starts",
+             "every_min": 2} for pid, slot in reserved.items()]
 
 
 def balance_plans(date: str | None) -> dict:
@@ -922,14 +896,31 @@ def balance_plans(date: str | None) -> dict:
             })
         if not teams_playing and not any(p["opponent"] for p in players):
             entry["warnings"].append("No games found for this date in Yahoo's page or the NBA schedule")
+        # Roster-if-starting players (until a watcher moved them in): one with a game is planned first, into an
+        # active spot he's eligible for; that spot is then left empty and he waits on BN, so the watcher can move
+        # him in without benching anyone. One without a game stays on BN, as do-not-roster.
+        waiting = {p["player_id"] for p in players if p["ris"] and p["player_id"] not in moved_in and not p["locked"]}
+        reserve = {p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]}
         try:
-            # Roster-if-starting players are planned on BN, as do-not-roster ones, until a watcher moved them in.
             result_plan = balance.plan(
-                [{**p, "dnr": p["dnr"] or (p["ris"] and p["player_id"] not in moved_in)} for p in players],
+                [{**p, "dnr": p["dnr"] or (p["player_id"] in waiting and p["player_id"] not in reserve),
+                  "z": p["z"] + (RESERVE_Z if p["player_id"] in reserve else 0)} for p in players],
                 slot_counts, max_games)
         except ValueError as e:
             entry["warnings"].append(f"Couldn't plan: {e}")
             continue
+        reserved = {}
+        for p in players:
+            if p["player_id"] not in reserve:
+                continue
+            slot = result_plan["assign"][p["player_id"]]
+            if slot in balance.ACTIVE:
+                reserved[p["player_id"]] = slot
+                result_plan["assign"][p["player_id"]] = "BN"
+            else:
+                entry["warnings"].append(f"{p['name']}: no eligible active spot to keep open for him")
+        current = {p["player_id"]: p["slot"] for p in players}
+        result_plan["moves"] = {pid: s for pid, s in result_plan["assign"].items() if s != current[pid]}
         entry["moves"] = result_plan["moves"]
         entry["benched"] = result_plan["benched"]
         entry["idle_active"] = result_plan["idle_active"]
@@ -940,7 +931,7 @@ def balance_plans(date: str | None) -> dict:
         price = prices_for(nteams, [])
         punt_price = prices_for(nteams, punts) if punts else {}
         if date >= today:
-            wanted = _ris_watchers(lg, team_id, date, players, result_plan["assign"], slot_counts)
+            wanted = _ris_watchers(lg, team_id, date, players, reserved)
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
                                                     "trigger", "trigger_name", "state", "auto")}

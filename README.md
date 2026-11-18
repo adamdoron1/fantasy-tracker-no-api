@@ -36,13 +36,31 @@ cd frontend && npm install
 Load the extension once: `chrome://extensions` → **Developer mode** →
 **Load unpacked** → choose the `extension/` folder.
 
+## Windows package (for friends who aren't technical)
+
+```bash
+uv run ftna-package   # → dist/FantasyTracker-Windows.zip
+```
+
+Builds the frontend and zips the app (no `data/`, no frontend sources: the backend serves the
+built app at http://localhost:8300, so Windows needs neither Node nor git). Your friend extracts it
+and double-clicks **Install Fantasy Tracker**: `windows/install.ps1` checks for Chrome, copies the app
+to `%LOCALAPPDATA%\FantasyTracker` (an update keeps its `data/`), installs uv, which downloads its own
+Python 3.13 and the packages (`uv sync --frozen`), puts a **Fantasy Tracker** icon on the desktop
+(optionally also starting it at log-in, minimized), then opens `chrome://extensions` with the extension
+path on the clipboard and step-by-step instructions. The icon runs `windows/start.ps1`: backend on
+127.0.0.1 only (no firewall prompt), opens Chrome once it answers. **READ ME FIRST.txt** in the zip has
+the steps for them. To update, send a new zip; they run Install again. The app compares the
+extension's version with `extension/manifest.json` (`/api/meta`) and says when Chrome's copy needs a
+reload, so bump the manifest version whenever `extension/` changes.
+
 ## Run
 
 ```bash
 uv run ftna-start               # backend + app; prints the address for your phone
 ```
 
-The app is at http://localhost:5300 on this Mac. The backend restarts itself
+The app is at http://localhost:5300 on this computer. The backend restarts itself
 when the code changes. `uv run ftna-start --local-only` keeps it off the network.
 
 **On your iPhone** (same Wi-Fi): open the "On your phone" address it prints,
@@ -51,7 +69,7 @@ It opens full screen like an app. macOS may ask once to allow incoming
 connections; allow it. There is no login, so anyone on that Wi-Fi can open the
 app: fine at home, worth knowing on a shared network. Refreshing from Yahoo and
 changing lineups need the Chrome extension, so they only run in Chrome on the
-Mac; the phone views and plans.
+computer running the app; the phone views and plans.
 
 The pieces can also run separately: `uv run ftna` (backend on port 8300) and
 `npm run dev` in `frontend/`, or `npm run build` once and use the backend alone
@@ -130,7 +148,7 @@ Environment variables, defaults in `src/ftna/config.py`:
 | `FTNA_DB_PATH` | `data/nba_boxscores_2026_27.duckdb` |
 | `FTNA_PORT` | `8300`. If you change it, also change `API` in `extension/background.js`. |
 | `FTNA_APP_PORT` | `5300`, the app's port with `ftna-start` |
-| `FTNA_HOST` | `0.0.0.0` (reachable from your phone); `127.0.0.1` keeps it on this Mac |
+| `FTNA_HOST` | `0.0.0.0` (reachable from your phone); `127.0.0.1` keeps it on this computer |
 
 ## Known gaps
 

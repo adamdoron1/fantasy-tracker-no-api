@@ -20,6 +20,7 @@ dependencies = [
 [project.scripts]
 ftna = "ftna.main:run"
 ftna-start = "ftna.start:main"
+ftna-package = "ftna.package:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -21,7 +21,7 @@ let running = false;
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "ftna") return;
   port.onMessage.addListener((msg) => {
-    if (msg.type === "ping") send(port, { type: "hello", running });
+    if (msg.type === "ping") send(port, { type: "hello", running, version: chrome.runtime.getManifest().version });
     else if (msg.type === "refresh") refresh(port, msg.options || {});
   });
 });

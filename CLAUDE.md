@@ -21,10 +21,11 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
 - Set lineups shows each player's Pricing-tab price next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
-- Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): planned on BN like
-  do-not-roster, and each plan (`/api/balance`, today or later) keeps an auto watcher (`auto: "ris"`,
-  `watch.sync_auto`, built by `services._ris_watchers`) that moves him in once he's in a verified starting lineup:
-  into an empty active spot, else in place of the cheapest planned starter (no game, then a later game, then lowest z).
+- Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
+  planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
+  each plan (`/api/balance`, today or later) keeps an auto watcher (`auto: "ris"`, `watch.sync_auto`, built by
+  `services._ris_watchers`) that moves him into that empty spot once he's in a verified starting lineup, benching nobody.
+  Without a game he stays on BN like do-not-roster.
   The table shows each watched player in red where he stays and in green where the watcher would put him.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
@@ -44,6 +45,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
 - Player photos: `headshots.py` (`/api/headshot?name=`) maps a name to its NBA.com id (box scores, then nba_api's
   static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`).
+- Windows package: `uv run ftna-package` (`package.py`) → `dist/FantasyTracker-Windows.zip`; scripts in `windows/`
+  (PowerShell 5.1: keep them ASCII; the packager converts them to CRLF). Bump `extension/manifest.json`'s version when
+  `extension/` changes: the app compares it with the extension's hello (`/api/meta`) and asks for a reload.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.
 - DuckDB 2: `register()`/`unregister()` fail while a query result on the same connection is only
