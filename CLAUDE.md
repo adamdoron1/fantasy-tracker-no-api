@@ -43,6 +43,12 @@ extension (the Yahoo API is closed). See README.md for the flow.
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
 - Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,
   `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
+  "Fill days from Yahoo" (Trends tab) rebuilds missing days from Yahoo's standings chart (`viewstandingschart`:
+  the page holds total points per day; `?mode=p|s&stat=<id>&period=S` with header `Ajax-Request: true` answers
+  `{content}` per category, points or stat values; no GP): crawl `chart` jobs, `store.save_backfill`
+  (`"backfill": true`, never over a real snapshot). Chart date D = snapshot day D+1. GP comes from `day_games` jobs (a
+  team's past-day page: active slots with MIN > 0, `yp.parse_day_games`; cached in `data/day_games/`), counted back from
+  the first real snapshot after the filled days (`Crawl._backfill_gp`). Days still without GP use Yahoo's points.
 - Player photos: `headshots.py` (`/api/headshot?name=`) maps a name to its NBA.com id (box scores, then nba_api's
   static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`).
 - Windows package: `uv run ftna-package` (`package.py`) → `dist/FantasyTracker-Windows.zip`; scripts in `windows/`

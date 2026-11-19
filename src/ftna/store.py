@@ -5,7 +5,9 @@ do_not_roster.json         per league, players the lineup planner always benches
 roster_if_starting.json    per league, players the planner benches unless verified starting (an auto watcher moves them in)
 punts.json                 per league, the categories my team punts (Set lineups punt price)
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
-standings_history/<league_id>.json  a roto league's standings, one snapshot per day
+standings_history/<league_id>.json  a roto league's standings, one snapshot per day (or rebuilt from
+                           Yahoo's standings chart: "backfill": true)
+day_games/<league_id>.json  per day, games each team got credit for (Trends fill)
 raw/                       the last copy of each downloaded page, for fixing parsers
 """
 import json
@@ -77,7 +79,7 @@ def save_standings_snapshot(league: dict, at: datetime | None = None) -> None:
     history = load_standings_history(league["league_id"])
     old = history.get(day)
     morning = lambda t: 3 <= datetime.fromisoformat(t).astimezone(_ET).hour < 12  # noqa: E731
-    if old and morning(old["at"]) and not morning(at.isoformat()):
+    if old and not old.get("backfill") and morning(old["at"]) and not morning(at.isoformat()):
         return
     history[day] = {"at": at.isoformat(timespec="seconds"), "teams": {
         row["team_id"]: {"name": row.get("Team", ""),
@@ -85,6 +87,38 @@ def save_standings_snapshot(league: dict, at: datetime | None = None) -> None:
                          "points": league["team_points"].get(row["team_id"], {})}
         for row in league["team_stats"]}}
     _write_json(HISTORY_DIR / f"{league['league_id']}.json", dict(sorted(history.items())))
+
+
+def save_backfill(league_id: str, days: dict[str, dict], start: str | None = None, end: str | None = None) -> list[str]:
+    """File standings rebuilt from Yahoo's standings chart ({day: {team_id: {"name", "stats", "points"}}})
+    for the days in [start, end] that have no snapshot read from the standings page; earlier backfilled
+    days are replaced. Returns the days written."""
+    history = load_standings_history(league_id)
+    written = []
+    for day, teams in days.items():
+        if (start and day < start) or (end and day > end):
+            continue
+        old = history.get(day)
+        if old and not old.get("backfill"):
+            continue
+        history[day] = {"at": "", "backfill": True, "teams": teams}
+        written.append(day)
+    if written:
+        _write_json(HISTORY_DIR / f"{league_id}.json", dict(sorted(history.items())))
+    return written
+
+
+DAY_GAMES_DIR = DATA_DIR / "day_games"
+
+
+def load_day_games(league_id: str) -> dict[str, dict[str, int]]:
+    """{Yahoo date: {team_id: games}}: games each team got credit for that day (past days don't change)."""
+    path = DAY_GAMES_DIR / f"{league_id}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def save_day_games(league_id: str, games: dict[str, dict[str, int]]) -> None:
+    _write_json(DAY_GAMES_DIR / f"{league_id}.json", dict(sorted(games.items())))
 
 
 def save_raw(name: str, html: str) -> None:

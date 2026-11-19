@@ -132,12 +132,14 @@ def standings_history(league_id: str) -> dict:
             }
     # Roto points from the per-game standings, as on the Standings tab's Per game view: counting
     # stats divided by GP and ranked (fewest turnovers best, ties share the average, no games ranks
-    # last); FG% and FT% keep Yahoo's points, which rank on exact makes/attempts.
+    # last); FG% and FT% keep Yahoo's points, which rank on exact makes/attempts. A day without
+    # games played (filled from Yahoo's standings chart) keeps Yahoo's points for every category.
     for day in history:
         rows = {tid: t["days"][day] for tid, t in teams.items() if day in t["days"]}
         points = {tid: {} for tid in rows}
+        no_gp = any(d["gp"] is None for d in rows.values())
         for cat in cats:
-            if cat not in COUNTING_CATS:
+            if cat not in COUNTING_CATS or no_gp:
                 for tid, d in rows.items():
                     if cat in d["yahoo_points"]:
                         points[tid][cat] = d["yahoo_points"][cat]
@@ -152,7 +154,8 @@ def standings_history(league_id: str) -> dict:
     my = league.get("my_team_id")
     return {"dates": list(history), "categories": cats, "counting": sorted(COUNTING_CATS),
             "my_team": names.get(my), "teams": sorted(teams.values(), key=lambda t: t["name"].lower()),
-            "taken_at": {d: s["at"] for d, s in history.items()}}
+            "taken_at": {d: s["at"] for d, s in history.items()},
+            "backfilled": [d for d, s in history.items() if s.get("backfill")]}
 
 
 def _load_league(league_id: str) -> dict | None:

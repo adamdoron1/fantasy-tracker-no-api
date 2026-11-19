@@ -42,11 +42,17 @@ class LineupRequest(BaseModel):
     watch: dict | None = None  # a watcher's change, worked out from the lineup as read (crawl.watch_moves)
 
 
+class BackfillRequest(BaseModel):
+    start: str | None = None  # first and last snapshot day (YYYY-MM-DD) to fill; empty = the whole season
+    end: str | None = None
+
+
 class CrawlStart(BaseModel):
     leagues: list[str] | None = None
     history: bool = True
     lineup: LineupRequest | None = None  # one team, from the Lineup tab
     lineups: list[LineupRequest] | None = None  # several, from lineup balancing
+    backfill: BackfillRequest | None = None  # rebuild the leagues' Trends history from Yahoo's standings chart
 
 
 class PageResult(BaseModel):
@@ -64,7 +70,8 @@ def _crawl_reply(job: Job | None) -> dict:
 @app.post("/api/crawl/start")
 def crawl_start(body: CrawlStart):
     lineups = [lu.model_dump() for lu in (body.lineups or ([body.lineup] if body.lineup else []))]
-    return _crawl_reply(crawl.start(body.leagues, body.history, lineups or None))
+    backfill = body.backfill.model_dump() if body.backfill else None
+    return _crawl_reply(crawl.start(body.leagues, body.history, lineups or None, backfill))
 
 
 @app.post("/api/crawl/next")

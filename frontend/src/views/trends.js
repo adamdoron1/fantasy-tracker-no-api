@@ -112,16 +112,52 @@ function lineChart(title, series, dates, fmt, { reverse = false, note = "", inte
   return h("div", { class: "card trend" }, h("h3", {}, title), note ? h("p", { class: "muted small" }, note) : null, svg);
 }
 
-export async function render(el, { leagueId, league }) {
+// Rebuilds missing days from Yahoo's standings chart (Standings > Chart View), through the extension.
+function fillCard(leagueId, refresh) {
+  let which = pref("ftna.fillWhich", "missing"); // missing | dates
+  let start = pref("ftna.fillStart", "");
+  let end = pref("ftna.fillEnd", todayET());
+  const box = h("div", { class: "card fill" });
+  function draw() {
+    const dateBox = (value, onPick) => h("input", { type: "date", value, max: todayET(),
+      onchange: (e) => onPick(e.target.value) });
+    box.replaceChildren(
+      h("h3", {}, "Fill days from Yahoo"),
+      h("p", { class: "muted small" }, "Yahoo keeps every team's standings for each day of the season in its standings chart. "
+        + "This reads it and fills the days that have no snapshot of your own; your own snapshots are never changed, and days "
+        + "filled before are filled again. The chart has no games played, so it also reads each team's page for each day "
+        + "(one page per team per day, counted once and remembered) to work out GP, making filled days per game like the rest."),
+      h("div", { class: "controls" },
+        h("span", { class: "segmented" }, [["missing", "All missing days"], ["dates", "Between dates"]].map(([v, label]) => h("button", {
+          class: v === which ? "active" : "", onclick: () => { which = v; setPref("ftna.fillWhich", v); draw(); },
+        }, label))),
+        which === "dates" ? h("span", { class: "nowrap" },
+          dateBox(start, (v) => { start = v; setPref("ftna.fillStart", v); }), " to ",
+          dateBox(end, (v) => { end = v; setPref("ftna.fillEnd", v); })) : null,
+        h("button", { onclick: () => {
+          const [a, b] = which === "dates" ? [start, end].sort() : ["", ""];
+          if (which === "dates" && (!start || !end)) return alert("Pick both dates first.");
+          refresh([leagueId], { backfill: { start: a || null, end: b || null } });
+        } }, "Fill from Yahoo")),
+    );
+  }
+  draw();
+  return box;
+}
+
+export async function render(el, { leagueId, league, refresh }) {
   const data = await load(el, () => get(`/api/league/${leagueId}/standings-history`));
   if (!data) return;
   const head = h("div", { class: "view-head" }, h("h2", {}, "Trends"));
+  const h2h = "scoring_type" in (league || {}) && league.scoring_type.toLowerCase().includes("head");
   if (!data.dates.length) {
-    el.replaceChildren(head, h("p", { class: "muted" }, "scoring_type" in (league || {}) && league.scoring_type.toLowerCase().includes("head")
+    el.replaceChildren(head, h("p", { class: "muted" }, h2h
       ? "Trends follow Yahoo's roto standings, which head-to-head leagues don't have."
-      : "No standings saved yet. Each Refresh from Yahoo saves the day's standings; the charts start from the first one."));
+      : "No standings saved yet. Each Refresh from Yahoo saves the day's standings; the charts start from the first one. "
+        + "Or fill the season so far from Yahoo:"), h2h ? null : fillCard(leagueId, refresh));
     return;
   }
+  const backfilled = new Set(data.backfilled || []);
   let mode = pref("ftna.trendsMode", "points"); // points | stats
   let basis = pref("ftna.trendsBasis", "totals"); // totals | per_game
   let range = pref("ftna.trendsRange", "all"); // all | month | week | custom
@@ -199,15 +235,18 @@ export async function render(el, { leagueId, league }) {
       body.replaceChildren(legend, h("p", { class: "muted" }, `No saved standings in this range. They run from ${shortDate(data.dates[0])} to ${shortDate(data.dates.at(-1))}.`));
       return;
     }
-    body.replaceChildren(legend, h("div", { class: `trend-grid${picked.size ? " some" : ""}` }, charts));
+    const filled = dates.filter((d) => backfilled.has(d));
+    const filledNote = filled.length ? h("p", { class: "muted small" }, `${filled.length} day(s) here were filled from Yahoo's standings chart `
+      + `(${shortDate(filled[0])}${filled.length > 1 ? ` to ${shortDate(filled.at(-1))}` : ""}), with games played counted from the teams' daily pages.`) : null;
+    body.replaceChildren(legend, filledNote || "", h("div", { class: `trend-grid${picked.size ? " some" : ""}` }, charts));
   }
 
   el.replaceChildren(head,
     h("p", { class: "muted small" }, `Yahoo's standings as saved on each Refresh from Yahoo: one snapshot per day `
-      + `(${data.dates.length} so far, since ${shortDate(data.dates[0])}). A day's snapshot is the last refresh before noon New York `
+      + `(${data.dates.length - backfilled.size} so far${backfilled.size ? `, plus ${backfilled.size} filled from Yahoo` : ""}, since ${shortDate(data.dates[0])}). A day's snapshot is the last refresh before noon New York `
       + "time (standings through the previous night), or the last of the day if none was earlier. Roto points are "
       + "the per-game standings' (as on the Standings tab's Per game view): counting stats divided by games played (GP) "
       + "and ranked, with Yahoo's points for FG% and FT%. Hover a line for its values."),
-    controls, body);
+    controls, body, fillCard(leagueId, refresh));
   draw();
 }

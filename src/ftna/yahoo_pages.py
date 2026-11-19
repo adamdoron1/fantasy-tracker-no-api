@@ -4,7 +4,10 @@ The parsers go by links and table headers rather than Yahoo's CSS class
 names: a team is any link to /nba/<league>/<team>, a player is any link to a
 Yahoo player profile, and a stat column is found by its header text.
 """
+import html as html_lib
+import json
 import re
+from datetime import date, timedelta
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup, Tag
@@ -39,6 +42,56 @@ def standings_url(league_id: str) -> str:
     # Yahoo remembers the choice: the site shows classic standings until Live
     # Standings is turned back on.
     return f"{YAHOO_BASE}/nba/{league_id}/standings?opt_out=1"
+
+
+# The standings chart (Standings > Chart View > Interactive): each team's roto points, or with mode=s
+# a category's stat value, for every day of the season. The page itself carries the season's total
+# points; the page's own script asks for the other charts with an "Ajax-Request: true" header and
+# gets {"content": "<the same list as JSON>"} back.
+CHART_AJAX_HEADERS = {"Ajax-Request": "true"}
+
+
+def standings_chart_url(league_id: str, mode: str = "", stat: str = "") -> str:
+    base = f"{YAHOO_BASE}/nba/{league_id}/viewstandingschart"
+    return f"{base}?mode={mode}&stat={stat}&period=S" if mode else base
+
+
+_CHART_DATA_RE = re.compile(r'data-default-chart-data="(\[.*?\])"', re.S)
+_CHART_STAT_RE = re.compile(r'data-url-param-name="stat" data-url-param-value="(\w+)"[^>]*>([^<]+)<')
+
+
+def parse_standings_chart(text: str) -> dict:
+    """{"stats": {stat id: label} (only from the page), "days": {YYYY-MM-DD: {team name: value}}}.
+
+    A day is Yahoo's date: the standings after that day's games. Raises ValueError if there's no chart.
+    """
+    stats: dict[str, str] = {}
+    content = None
+    try:
+        reply = json.loads(text)
+        content = reply.get("content") if isinstance(reply, dict) else None
+        if content is None:
+            raise ValueError(f"the chart answer has no data: {text[:200]}")
+    except json.JSONDecodeError:
+        m = _CHART_DATA_RE.search(text)
+        if m is None:
+            raise ValueError("no chart data on the page")
+        content = html_lib.unescape(m[1])
+        stats = {sid: html_lib.unescape(label).strip() for sid, label in _CHART_STAT_RE.findall(text)}
+    rows = json.loads(content) if isinstance(content, str) else content
+    days: dict[str, dict[str, str]] = {}
+    for row in rows or []:
+        if "Date" not in row:
+            continue  # the first entry says whether days are missing
+        mm, dd, yyyy = row["Date"].split("/")
+        days[f"{yyyy}-{mm}-{dd}"] = {html_lib.unescape(k): v for k, v in row.items() if k != "Date"}
+    return {"stats": stats, "days": days}
+
+
+def chart_day_to_snapshot_day(day: str) -> str:
+    """Yahoo's chart date (standings after that day's games) -> the snapshot day the app files it
+    under (the morning after; see store.save_standings_snapshot)."""
+    return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 
 
 def team_url(league_id: str, team_id: str, date: str | None = None) -> str:
@@ -297,6 +350,39 @@ def parse_roster(html: str) -> list[dict]:
             "status": status,
         })
     return players
+
+
+_INACTIVE_SLOTS = {"BN", "IL", "IL+", "NA"}
+
+
+def parse_day_games(html: str) -> int:
+    """Games a team got credit for on a past day's team page (its daily stats view): players in an
+    active slot with minutes. Raises ValueError if the page has no MIN column."""
+    def cells_of(tr: Tag) -> list[str]:  # one entry per column: a cell spanning two counts twice
+        return [t for c in tr.find_all(["th", "td"]) for t in [_text(c)] * int(c.get("colspan") or 1)]
+
+    for table in _soup(html).find_all("table"):
+        for tr in table.find_all("tr"):
+            header = cells_of(tr)
+            if not any(h.rstrip("*") == "MIN" for h in header) or "Pos" not in header:
+                continue
+            col = next(i for i, h in enumerate(header) if h.rstrip("*") == "MIN")
+            pos = header.index("Pos")
+            games = 0
+            for row in table.find_all("tr"):
+                cells = cells_of(row)
+                if len(cells) != len(header):
+                    # The columns after MIN line up from the right (other teams' pages add icon cells
+                    # before them), so read MIN counted from the end.
+                    if len(cells) < len(header) - col:
+                        continue
+                    cells = cells[:pos + 1] + [""] * (col - pos - 1) + cells[len(cells) - (len(header) - col):]
+                if cells[pos] not in SLOTS or cells[pos] in _INACTIVE_SLOTS:
+                    continue
+                m = re.fullmatch(r"\d+(?::\d+)?", cells[col])
+                games += bool(m and int(cells[col].split(":")[0]) > 0)
+            return games
+    raise ValueError("no MIN column on the team page")
 
 
 def lineup_edit_url(action: str) -> str:

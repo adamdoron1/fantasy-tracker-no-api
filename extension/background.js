@@ -93,6 +93,7 @@ async function download(job) {
 
 async function downloadOnce(job) {
   const init = { credentials: "include" };
+  if (job.headers && Object.keys(job.headers).length) init.headers = { ...job.headers }; // e.g. the standings chart's Ajax answers
   if (job.method === "POST") {
     init.method = "POST";
     init.headers = { "Content-Type": "application/x-www-form-urlencoded" };

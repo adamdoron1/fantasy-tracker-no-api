@@ -5,6 +5,7 @@ posts the HTML back. Reading one page decides which pages come next: the home
 page lists the leagues, a league's settings and standings list its teams, and
 so on. Only one crawl runs at a time.
 """
+import html
 import threading
 import time
 from collections import deque
@@ -23,7 +24,7 @@ ET = ZoneInfo("America/New_York")
 class Job:
     id: int
     url: str
-    kind: str  # home | settings | standings | team | lineup | matchup | lineup_read | lineup_submit | lineup_verify
+    kind: str  # home | settings | standings | team | lineup | matchup | lineup_read | lineup_submit | lineup_verify | chart | day_games
     league_id: str = ""
     team_id: str = ""
     date: str = ""
@@ -33,6 +34,9 @@ class Job:
     tries: int = 0
     # A watcher's change, worked out from the lineup as read: {player_id, slot, bench_id ("" = whoever is there)}
     watch: dict | None = None
+    headers: dict[str, str] = field(default_factory=dict)  # extra request headers (the chart's Ajax answers)
+    mode: str = ""  # chart: p (roto points) | s (stat values)
+    stat: str = ""  # chart: Yahoo's stat id, T = total points
 
 
 _SIGNED_OUT = ("Yahoo sent the extension's pages logged out, so lineups can't be changed. Log in to Yahoo "
@@ -127,6 +131,8 @@ class Crawl:
         self.day_reads: dict[tuple[str, str, str], dict] = {}
         # Outcome per league of the last lineup run: {state, message}.
         self.lineup_results: dict[str, dict] = {}
+        # A backfill run per league: {start, end, name, stats, points, values, games (Yahoo date -> team -> n)}.
+        self._backfill: dict[str, dict] = {}
         self.status = CrawlState()
 
     def _add(self, url: str, kind: str, **kw) -> None:
@@ -134,8 +140,11 @@ class Crawl:
         self._next_id += 1
         self.status.pages_total += 1
 
-    def start(self, leagues: list[str] | None, history: bool, lineups: list[dict] | None = None) -> Job | None:
-        """Start a refresh, or with ``lineups`` a lineup run.
+    def start(self, leagues: list[str] | None, history: bool, lineups: list[dict] | None = None,
+              backfill: dict | None = None) -> Job | None:
+        """Start a refresh, or with ``lineups`` a lineup run, or with ``backfill`` ({start, end}: snapshot
+        days, either may be empty) a run that rebuilds the standings history of ``leagues`` from
+        Yahoo's standings chart (store.save_backfill).
 
         Each lineup entry is {league_id, team_id, date?, moves?}: read that
         team's page for the date (today if none), and if ``moves``
@@ -149,7 +158,20 @@ class Crawl:
             self._only_leagues = set(leagues or [])
             self._history = history
             self.lineup_results = {}
-            if lineups:
+            self._backfill = {}
+            if backfill is not None:
+                self.status = CrawlState(state="running", message="Reading Yahoo's standings charts",
+                                         started_at=time.time())
+                for league_id in leagues or []:
+                    league = store.load_league(league_id) or {}
+                    if "head" in league.get("scoring_type", "").lower():
+                        self.status.warnings.append(f"{league.get('name', league_id)}: head-to-head, no roto standings")
+                        continue
+                    self._backfill[league_id] = {"start": backfill.get("start") or "", "end": backfill.get("end") or "",
+                                                 "name": league.get("name", league_id), "stats": {},
+                                                 "points": {}, "values": {}, "games": {}}
+                    self._add(yp.standings_chart_url(league_id), "chart", league_id=league_id, mode="p", stat="T")
+            elif lineups:
                 verb = "Changing" if any(lu.get("moves") for lu in lineups) else "Reading"
                 self.status = CrawlState(state="running", message=f"{verb} {len(lineups)} lineup(s)",
                                          started_at=time.time())
@@ -172,6 +194,8 @@ class Crawl:
         if not self._queue:
             self.status.state = "done"
             self.status.message = f"Refreshed {self.status.pages_done} pages"
+            if self._backfill:
+                self.status.message = " · ".join(self._save_backfill(lid, b) for lid, b in self._backfill.items())
             if self.lineup_results:
                 results = self.lineup_results.values()
                 self.status.message = " · ".join(r["message"] for r in results)
@@ -261,6 +285,143 @@ class Crawl:
             self._on_lineup_read(job, html)
         elif job.kind in ("lineup_submit", "lineup_verify"):
             self._on_lineup_result(job, html)
+        elif job.kind == "chart":
+            self._on_chart(job, html)
+        elif job.kind == "day_games":
+            self._backfill[job.league_id]["games"].setdefault(job.date, {})[job.team_id] = yp.parse_day_games(html)
+
+    def _on_chart(self, job: Job, text: str) -> None:
+        b = self._backfill[job.league_id]
+        parsed = yp.parse_standings_chart(text)
+        if not job.headers:  # the page itself: total points, and the league's categories
+            b["stats"] = {sid: yp.STAT_HEADERS.get(label, label) for sid, label in parsed["stats"].items() if sid != "T"}
+            b["points"]["Total"] = parsed["days"]
+            if not b["stats"]:
+                raise ValueError("the chart page lists no categories")
+            for sid in b["stats"]:
+                for mode in ("p", "s"):
+                    self._add(yp.standings_chart_url(job.league_id, mode, sid), "chart", league_id=job.league_id,
+                              mode=mode, stat=sid, headers=yp.CHART_AJAX_HEADERS)
+            self._queue_day_games(job.league_id, b, sorted(parsed["days"]))
+            return
+        b["points" if job.mode == "p" else "values"][b["stats"][job.stat]] = parsed["days"]
+
+    def _queue_day_games(self, league_id: str, b: dict, chart_days: list[str]) -> None:
+        """Games played isn't in the chart: count it from each team's page for each day needed.
+
+        A snapshot day S holds games through Yahoo date S-1. Counted back from the first real snapshot
+        A after the filled days, GP(S) = GP(A) - games on Yahoo dates S .. A-1; with no such snapshot,
+        counted up from the first chart day. Yahoo date A is read too when snapshot A+1 exists, to
+        check the count against the two real snapshots. Days already counted are kept (store.load_day_games).
+        """
+        history = store.load_standings_history(league_id)
+        real = sorted(d for d, snap in history.items() if not snap.get("backfill")
+                      and all(t["stats"].get("GP") not in (None, "") for t in snap["teams"].values()))
+        fill = [d for d in map(yp.chart_day_to_snapshot_day, chart_days)
+                if (not b["start"] or d >= b["start"]) and (not b["end"] or d <= b["end"])
+                and not (history.get(d) and not history[d].get("backfill"))]
+        if not fill:
+            return
+        anchor = next((d for d in real if d > fill[-1]), None)
+        day = lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat()  # noqa: E731
+        if anchor:
+            first, last = fill[0], day(anchor, -1)
+            if day(anchor, 1) in real:
+                last = anchor
+        else:
+            first, last = chart_days[0], day(fill[-1], -1)
+        b.update(anchor=anchor, first_counted=first)
+        known = store.load_day_games(league_id)
+        b["games"] = {d: dict(v) for d, v in known.items()}
+        league = store.load_league(league_id) or {}
+        team_ids = sorted(league.get("teams", {}), key=int)
+        d = first
+        while d <= last:
+            for tid in team_ids:
+                if tid not in known.get(d, {}):
+                    self._add(yp.team_url(league_id, tid, d), "day_games", league_id=league_id, team_id=tid, date=d)
+            d = day(d, 1)
+
+    def _save_backfill(self, league_id: str, b: dict) -> str:
+        """Turn a league's charts into daily snapshots and file them; returns the outcome in a few words."""
+        league = store.load_league(league_id) or {}
+        ids = {html.unescape(t.get("name", "")): tid for tid, t in league.get("teams", {}).items()}
+        if b["games"]:
+            store.save_day_games(league_id, b["games"])
+        gp = self._backfill_gp(league_id, b)
+        if gp is None:
+            return f"{b['name']}: nothing filled (see the warning)"
+        days: dict[str, dict] = {}
+        unknown: set[str] = set()
+        for day, totals in b["points"].get("Total", {}).items():
+            teams = {}
+            for name, total in totals.items():
+                tid = ids.get(name)
+                if tid is None:
+                    unknown.add(name)
+                    continue
+                stats = {cat: values[day][name] for cat, values in b["values"].items() if name in values.get(day, {})}
+                games = gp.get(yp.chart_day_to_snapshot_day(day), {}).get(tid)
+                if games is not None:
+                    stats = {"GP": str(games), **stats}
+                points = {cat: float(p[day][name]) for cat, p in b["points"].items()
+                          if cat != "Total" and p.get(day, {}).get(name) not in (None, "")}
+                teams[tid] = {"name": name, "stats": stats, "points": {"Total": float(total), **points}}
+            if teams:
+                days[yp.chart_day_to_snapshot_day(day)] = teams
+        if unknown:
+            self.status.warnings.append(f"{b['name']}: teams not in the league as last read, left out: "
+                                        f"{', '.join(sorted(unknown))} (refresh from Yahoo first)")
+        missing = [cat for cat in b["stats"].values() if cat not in b["points"] or cat not in b["values"]]
+        if missing:
+            self.status.warnings.append(f"{b['name']}: no chart for {', '.join(missing)}")
+        written = store.save_backfill(league_id, days, b["start"] or None, b["end"] or None)
+        no_gp = sum(1 for d in written if any("GP" not in t["stats"] for t in days[d].values()))
+        note = f" ({no_gp} without games played: Yahoo's own points there)" if no_gp else ""
+        return f"{b['name']}: filled {len(written)} day(s){note}"
+
+    def _backfill_gp(self, league_id: str, b: dict) -> dict[str, dict[str, int]] | None:
+        """{snapshot day: {team_id: GP}} from the counted days (see _queue_day_games); None (with a
+        warning) when the count disagrees with the real standings, so nothing wrong gets filled."""
+        if "first_counted" not in b:
+            return {}
+        games, anchor = b["games"], b.get("anchor")
+        history = store.load_standings_history(league_id)
+        gp: dict[str, dict[str, int]] = {}
+        day = lambda d, n: (date.fromisoformat(d) + timedelta(days=n)).isoformat()  # noqa: E731
+        if anchor:
+            base = {tid: int(float(t["stats"]["GP"].replace(",", ""))) for tid, t in history[anchor]["teams"].items()}
+            after = day(anchor, 1)
+            if anchor in games and after in history and not history[after].get("backfill"):
+                wrong = []
+                for tid, n in games[anchor].items():
+                    real = int(float(history[after]["teams"].get(tid, {}).get("stats", {}).get("GP", "-1").replace(",", "")))
+                    if real - base.get(tid, 0) != n:
+                        wrong.append(f"team {tid} counted {n}, standings {real - base.get(tid, 0)}")
+                if wrong:
+                    self.status.warnings.append(f"{b['name']}: games counted on {anchor} disagree with the standings "
+                                                f"({'; '.join(wrong)}), so nothing was filled")
+                    return None
+            running = dict(base)
+            d = anchor
+            while d > b["first_counted"]:
+                d = day(d, -1)  # Yahoo date d moves snapshot d+1 back to snapshot d
+                if d not in games or any(tid not in games[d] for tid in running):
+                    break
+                running = {tid: n - games[d][tid] for tid, n in running.items()}
+                if min(running.values()) < 0:
+                    self.status.warnings.append(f"{b['name']}: games played came out negative before {d}, "
+                                                "so nothing was filled")
+                    return None
+                gp[d] = dict(running)
+        else:
+            running: dict[str, int] = {}
+            d = b["first_counted"]
+            while d in games:
+                running = {tid: running.get(tid, 0) + n for tid, n in games[d].items()}
+                gp[day(d, 1)] = dict(running)
+                d = day(d, 1)
+        return gp
 
     def _lineup_result(self, job: Job, state: str, message: str) -> None:
         league = store.load_league(job.league_id) or {}
@@ -448,7 +609,7 @@ def _missing_lineup_dates(league_id: str, team_id: str) -> list[str]:
 
 
 def _raw_name(job: Job) -> str:
-    parts = [job.kind, job.league_id, job.team_id]
+    parts = [job.kind, job.league_id, job.team_id, job.mode + job.stat]
     return "_".join(p for p in parts if p)
 
 

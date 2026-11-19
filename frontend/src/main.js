@@ -100,7 +100,7 @@ function render() {
   } else {
     notice("");
   }
-  entry.view.render(el, { league: lg, leagueId: state.leagueId });
+  entry.view.render(el, { league: lg, leagueId: state.leagueId, refresh });
 }
 
 async function loadLeagues() {
@@ -127,7 +127,8 @@ $("league").onchange = (e) => {
   render();
 };
 
-function refresh(leagues) {
+// extra: more crawl options, e.g. {backfill: {start, end}} from the Trends tab.
+function refresh(leagues, extra = {}) {
   if (!state.hasExtension) {
     notice(onThisComputer
       ? "The Chrome extension isn't answering. Load the extension/ folder at chrome://extensions, then reload this page."
@@ -136,7 +137,7 @@ function refresh(leagues) {
   }
   $("refresh-all").disabled = $("refresh-league").disabled = true;
   showCrawl({ pages_done: 0, pages_total: 1, message: "Starting…" });
-  startRefresh({ leagues, history: true });
+  startRefresh({ leagues, history: true, ...extra });
 }
 
 $("refresh-all").onclick = () => refresh(null);

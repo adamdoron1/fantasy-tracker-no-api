@@ -231,3 +231,4 @@ p.warn, li.warn { color: var(--warn); }
 /* Set lineups: a watched player where he stays if the condition is false, and where it would put him */
 tr.if-false td { color: var(--error); }
 tr.if-true td { color: var(--ok); font-style: italic; }
+.card.fill { margin-top: 16px; }
