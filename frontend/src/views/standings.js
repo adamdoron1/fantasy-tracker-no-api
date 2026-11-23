@@ -46,9 +46,17 @@ export async function render(el, ctx) {
     return perGame ? v.toFixed(2) : Math.round(v).toLocaleString();
   };
   const cats = data.categories;
+  // Roster value: the Set lineups prices of everyone on the roster, positives summed, negatives in brackets.
+  const money = (v) => (v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
+  const worth = (plus, minus) => (plus == null ? "" : h("span", { class: "nowrap" }, money(plus),
+    minus ? [" ", h("span", { class: "error" }, `(${money(minus)})`)] : ""));
+  const hasValues = data.teams.some((r) => r.value != null);
   const columns = [
     { key: "Team" },
     { key: "Total", fmt: "dec1", cls: "num strong" },
+    ...(hasValues ? [{ key: "value", label: "Roster $", cls: "num", render: (r) => worth(r.value, r.value_neg) }] : []),
+    ...(hasValues && data.punts?.length ? [{ key: "punt_value", label: `Punt $ (${data.punts.join(", ")})`, cls: "num",
+      render: (r) => worth(r.punt_value, r.punt_value_neg) }] : []),
     ...(data.teams[0] && "GP" in data.teams[0] ? [{ key: "GP", fmt: "int", cls: "num" }] : []),
     ...cats.map((c) => ({
       key: c,
@@ -68,7 +76,9 @@ export async function render(el, ctx) {
         + (data.game_cap ? ` · game cap ${data.game_cap}` : ""))),
     h("p", { class: "muted small" },
       (perGame ? "Counting stats divided by games played (GP); FG% and FT% unchanged. Roto points in brackets"
-        : "Season totals with roto points per category in brackets") + (SOURCE_NOTE[data.points_source] || ".")),
+        : "Season totals with roto points per category in brackets") + (SOURCE_NOTE[data.points_source] || ".")
+      + (hasValues ? " Roster $: the roster's Set lineups prices summed (positive), with the negative ones in brackets"
+        + (data.punts?.length ? "; Punt $ is your team under your punt." : ".") : "")),
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
     h("h3", {}, "By category"),
     h("p", { class: "muted small" }, "Each column runs from the lowest team (bottom) to the highest (top). Hover a team to pick it out."),

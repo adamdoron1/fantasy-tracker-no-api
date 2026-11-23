@@ -5,6 +5,8 @@ import { zStyle } from "./shared.js";
 
 const PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"];
 const VIEWS = [["stats", "Stats"], ["z", "z-scores"], ["dollars", "$ per category"]];
+const SPANS = [["season", "Full season"], ["week", "Past week"], ["2weeks", "Past 2 weeks"], ["month", "Past month"],
+  ["games", "Past N games"], ["range", "Date range"]];
 
 function getView() {
   try {
@@ -12,6 +14,23 @@ function getView() {
     return VIEWS.some(([k]) => k === v) ? v : "stats";
   } catch {
     return "stats";
+  }
+}
+
+// Pricing-tab filters, remembered between visits.
+function getPref(key, fallback) {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function setPref(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // private window: the value just won't be remembered
   }
 }
 
@@ -40,16 +59,41 @@ function categoryColumns(view, punted) {
 }
 
 export async function render(el, { leagueId }) {
-  const punts = new Set();
-  const minGames = h("input", { type: "number", min: 0, value: 5, class: "narrow" });
-  const freeOnly = h("input", { type: "checkbox" });
-  const overweight = h("input", { type: "number", min: 0, step: 0.1, value: 0, class: "narrow" });
-  const perPlayer = h("input", { type: "checkbox" });
+  const punts = new Set(getPref("ftna.pricingPunts", "").split(",").filter((c) => PUNTABLE.includes(c)));
+  const num = (input) => Math.max(0, Number(input.value) || 0);
+  // Every filter re-runs the prices when changed and is remembered (localStorage) for the next visit.
+  const remember = (key, read) => () => { setPref(key, read()); run(); };
+  const minGames = h("input", { type: "number", min: 0, value: num({ value: getPref("ftna.pricingMinGames", 0) }), class: "narrow",
+    onchange: remember("ftna.pricingMinGames", () => num(minGames)) });
+  const minMinutes = h("input", { type: "number", min: 0, value: num({ value: getPref("ftna.pricingMinMinutes", 0) }), class: "narrow",
+    onchange: remember("ftna.pricingMinMinutes", () => num(minMinutes)) });
+  const spanKind = h("select", { onchange: () => { showSpanInputs(); remember("ftna.pricingSpan", () => spanKind.value)(); } },
+    SPANS.map(([v, label]) => h("option", { value: v }, label)));
+  spanKind.value = SPANS.some(([v]) => v === getPref("ftna.pricingSpan", "season")) ? getPref("ftna.pricingSpan", "season") : "season";
+  const lastGames = h("input", { type: "number", min: 1, value: num({ value: getPref("ftna.pricingLastGames", 10) }) || 10, class: "narrow",
+    onchange: remember("ftna.pricingLastGames", () => num(lastGames) || 10) });
+  const start = h("input", { type: "date", value: getPref("ftna.pricingStart", ""), onchange: remember("ftna.pricingStart", () => start.value) });
+  const end = h("input", { type: "date", value: getPref("ftna.pricingEnd", ""), onchange: remember("ftna.pricingEnd", () => end.value) });
+  const gamesBox = h("label", { class: "inline" }, "Last ", lastGames, " games");
+  const rangeBox = h("span", { class: "inline" }, start, " to ", end);
+  function showSpanInputs() {
+    gamesBox.hidden = spanKind.value !== "games";
+    rangeBox.hidden = spanKind.value !== "range";
+  }
+  showSpanInputs();
+  const freeOnly = h("input", { type: "checkbox", checked: getPref("ftna.pricingFreeOnly", "0") === "1",
+    onchange: remember("ftna.pricingFreeOnly", () => (freeOnly.checked ? "1" : "0")) });
+  const overweight = h("input", { type: "number", min: 0, step: 0.1, value: Number(getPref("ftna.pricingOverweight", 0)) || 0, class: "narrow",
+    onchange: remember("ftna.pricingOverweight", () => num(overweight)) });
+  const perPlayer = h("input", { type: "checkbox", checked: getPref("ftna.pricingPlayerWeights", "1") === "1",
+    onchange: remember("ftna.pricingPlayerWeights", () => (perPlayer.checked ? "1" : "0")) });
+  const summary = h("span", { class: "muted small" });
   const search = h("input", { type: "search", placeholder: "Search player", oninput: () => draw() });
   const out = h("div");
   let view = getView();
   let res = null;
   let punted = new Set(); // the punts res was calculated with
+  let blended = false; // whether res used the projection and player weights (then Blend $ shows)
 
   function draw() {
     if (!res) return;
@@ -64,15 +108,21 @@ export async function render(el, { leagueId }) {
       : view === "z"
         ? "z-scores per category; turnovers are flipped, so higher is always better."
         : "Per-game stats.";
+    const [first, last] = res.span_dates || [];
+    const games = first ? `Stats from games ${first} to ${last}${num(minMinutes) ? ` with ${num(minMinutes)}+ minutes` : ""}. ` : "No games in this span. ";
     out.replaceChildren(
-      h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, note)),
+      h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, games + note)),
       table(res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))), [
         { key: "Rank", label: "#", fmt: "int", cls: "num" },
         { key: "Name", label: "Player", player: true },
         { key: "Owner" },
-        { key: "Price", fmt: "dec1", cls: "num strong" },
+        ...(blended ? [{ key: "Price", label: "Blend $", fmt: "dec1", cls: "num strong",
+          title: "Season stats blended with the projection (the Projection = games box at the top) and the Player weights tab. "
+            + "Auction price: everyone past the top 120 is $1 or $0." }] : []),
         {
-          key: "Season_Price", label: "Season $", cls: "num",
+          key: "Season_Price", label: "Actual $", cls: blended ? "num" : "num strong",
+          title: "What he has been worth so far: season stats only, no projection or player weights (under the punt ticked). "
+            + "Past the top 120 it keeps going under $1 and negative.",
           fmt: (v) => (v < 0 ? `-${(-v).toFixed(1)}` : v.toFixed(1)),
           style: (r) => (r.Season_Price < 0 ? "color: var(--error)" : ""),
         },
@@ -87,7 +137,28 @@ export async function render(el, { leagueId }) {
     );
   }
 
+  function span() {
+    const s = { kind: spanKind.value, min_minutes: num(minMinutes) };
+    if (s.kind === "games") s.games = num(lastGames) || 10;
+    if (s.kind === "range") Object.assign(s, { start: start.value || null, end: end.value || null });
+    return s;
+  }
+
+  // What the collapsed panel shows: the filters that are on.
+  function describe() {
+    const kind = spanKind.value;
+    const parts = [kind === "games" ? `last ${num(lastGames) || 10} games`
+      : kind === "range" ? `${start.value || "start"} to ${end.value || "today"}` : SPANS.find(([v]) => v === kind)[1].toLowerCase()];
+    if (num(minMinutes)) parts.push(`games with ${num(minMinutes)}+ min`);
+    if (num(minGames)) parts.push(`${num(minGames)}+ games`);
+    if (punts.size) parts.push(`punt ${[...punts].join(", ")}`);
+    if (perPlayer.checked) parts.push("projection + player weights");
+    if (freeOnly.checked) parts.push("free agents only");
+    summary.textContent = parts.join(" · ");
+  }
+
   async function run() {
+    describe();
     const sent = new Set(punts);
     const data = await load(out, () =>
       post("/api/pricing", {
@@ -97,37 +168,59 @@ export async function render(el, { leagueId }) {
         free_agents_only: freeOnly.checked,
         max_overweight: Math.max(0, Number(overweight.value) || 0),
         per_player_weights: perPlayer.checked,
+        span: span(),
+        // Unticked: season stats only, so the z-scores and $ per category match Actual $.
+        ...(perPlayer.checked ? {} : { projection_weight_games: 0 }),
       }),
     );
     if (!data) return;
     // Rank by price among the players shown, so it stays put when another column is sorted.
-    [...data.players].sort((a, b) => b.Price - a.Price).forEach((p, i) => { p.Rank = i + 1; });
+    const key = perPlayer.checked ? "Price" : "Season_Price";
+    [...data.players].sort((a, b) => (b[key] ?? -1e9) - (a[key] ?? -1e9)).forEach((p, i) => { p.Rank = i + 1; });
     res = data;
+    blended = perPlayer.checked;
     punted = sent;
     draw();
   }
 
-  el.replaceChildren(
-    h("div", { class: "view-head" }, h("h2", {}, "Pricing")),
+  const panel = h("details", { class: "card filters", open: getPref("ftna.pricingFiltersOpen", "1") === "1",
+    ontoggle: () => setPref("ftna.pricingFiltersOpen", panel.open ? "1" : "0") },
+    h("summary", {}, h("strong", {}, "Filters"), " ", summary),
+    h("div", { class: "controls" },
+      h("label", { class: "inline", title: "Which games the stats (and so the prices) come from" }, "Stats from ", spanKind),
+      gamesBox, rangeBox,
+      h("label", { class: "inline", title: "Leave out games in which a player played fewer minutes (0 = every game)" },
+        "Only games with at least ", minMinutes, " minutes"),
+      h("label", { class: "inline", title: "Leave out players with fewer games (after the filters above)" }, "Min games ", minGames),
+    ),
     h("div", { class: "controls" },
       h("span", { class: "muted" }, "Punt:"),
       PUNTABLE.map((c) => {
-        const box = h("input", { type: "checkbox", onchange: (e) => (e.target.checked ? punts.add(c) : punts.delete(c)) });
+        const box = h("input", { type: "checkbox", checked: punts.has(c), onchange: (e) => {
+          if (e.target.checked) punts.add(c); else punts.delete(c);
+          remember("ftna.pricingPunts", () => [...punts].join(","))();
+        } });
         return h("label", { class: "inline" }, box, c);
       }),
-      h("label", { class: "inline" }, "Min games ", minGames),
-      h("label", { class: "inline" }, freeOnly, "Free agents only"),
-      h("label", { class: "inline", title: "Give the players on the Player weights tab their own projection weight, as projections and trades do" },
-        perPlayer, "Use player weights"),
       h("label", {
         class: "inline",
         title: "DraftUtils' correlation weighting, used only under a punt: each kept category is weighted by "
           + "(1 + its average correlation with the punted categories × this value), then the weights are normalised. "
           + "0 = every kept category weighs the same.",
       }, "Correlation weight ", overweight),
-      h("button", { onclick: run }, "Calculate"),
-      search,
     ),
+    h("div", { class: "controls" },
+      h("label", { class: "inline", title: "Ticked: also show Blend $, from the stats above blended with the projection (the "
+          + "Projection = games box) and the Player weights tab. Unticked: the stats only (Actual $)." },
+        perPlayer, "Use player weights and projection"),
+      h("label", { class: "inline" }, freeOnly, "Free agents only"),
+    ),
+  );
+
+  el.replaceChildren(
+    h("div", { class: "view-head" }, h("h2", {}, "Pricing")),
+    panel,
+    h("div", { class: "controls" }, h("button", { onclick: run }, "Recalculate"), search),
     out,
   );
   run();

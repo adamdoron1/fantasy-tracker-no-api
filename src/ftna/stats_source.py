@@ -12,13 +12,16 @@ season stats only. Percentages are blended through makes and attempts.
 """
 import json
 import threading
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import duckdb
 import pandas as pd
 
 from ftna.config import AGGREGATION_CONFIG_PATH, DATA_DIR, DB_PATH, PROJECTIONS_CSV
 from ftna.tracker import games_remaining
+from ftna.tracker.player_stats_aggregator import load_boxscores_from_db, parse_minutes_to_float
 from ftna.tracker.schedule_planner import _normalize_name
 from ftna.tracker.shared_data import SharedDataStore
 
@@ -31,6 +34,7 @@ _projections: pd.DataFrame | None = None
 _projected_stats: pd.DataFrame | None = None
 _blended: tuple | None = None  # (season stats frame, weight, per-player weights, blended frame)
 _player_weights: dict | None = None
+_games: pd.DataFrame | None = None  # every box score row, for span_stats
 
 SETTINGS_PATH = DATA_DIR / "settings.json"
 # Per-player projection weights for players whose season so far isn't a fair guide (injury,
@@ -145,10 +149,85 @@ def invalidate() -> None:
     _projections = None
     _projected_stats = None
     _blended = None
+    global _games
+    _games = None
     shared.update_config(shared.aggregation_config)  # drops cached aggregates
 
 
-def player_stats(weight: float | None = None, per_player: bool = True) -> pd.DataFrame:
+# Stats span (Pricing tab filters): {"kind": "season" | "week" | "2weeks" | "month" | "games" | "range",
+# "games": N (kind "games": each player's last N games), "start"/"end": YYYY-MM-DD (kind "range"),
+# "min_minutes": only games where he played at least this many minutes}.
+SPAN_DAYS = {"week": 7, "2weeks": 14, "month": 30}
+
+
+def is_full_season(span: dict | None) -> bool:
+    return not span or (span.get("kind", "season") == "season" and not span.get("min_minutes"))
+
+
+def _all_games() -> pd.DataFrame:
+    global _games
+    if _games is None:
+        games = load_boxscores_from_db(DB_PATH)
+        _games = games.assign(min=games["minutes"].map(parse_minutes_to_float))
+    return _games
+
+
+def span_dates(span: dict) -> tuple[str | None, str | None]:
+    """The span's first and last day (None = open), for the day-based kinds."""
+    kind = span.get("kind", "season")
+    if kind in SPAN_DAYS:
+        today = datetime.now(ZoneInfo("America/New_York")).date()
+        return (today - timedelta(days=SPAN_DAYS[kind])).isoformat(), None
+    if kind == "range":
+        return span.get("start") or None, span.get("end") or None
+    return None, None
+
+
+def span_stats(span: dict) -> pd.DataFrame:
+    """Per-game averages over a span of box scores, in the shape of shared.get_aggregated_stats().
+
+    min_minutes first drops the games in which he played fewer minutes. Past week / 2 weeks / month: games
+    in the last 7 / 14 / 30 days. Past N games: each player's last N of the remaining games (a short game
+    is replaced by an earlier one with enough minutes). Range: games between start and end (inclusive).
+    Percentages are total makes over total attempts.
+    """
+    games = _all_games()
+    start, end = span_dates(span)
+    if start:
+        games = games[games["game_date"] >= start]
+    if end:
+        games = games[games["game_date"] <= end]
+    # Minutes first, so "last N games" means his last N games with enough minutes.
+    if span.get("min_minutes"):
+        games = games[games["min"] >= float(span["min_minutes"])]
+    if span.get("kind") == "games" and span.get("games"):
+        games = games.sort_values("game_date").groupby("name", group_keys=False).tail(int(span["games"]))
+    g = games.groupby("name")
+    out = pd.DataFrame({
+        "games_played": g.size(), "minutes_per_game": g["min"].mean(),
+        "points": g["PTS"].mean(), "rebounds": g["REB"].mean(), "assists": g["AST"].mean(),
+        "steals": g["STL"].mean(), "blocks": g["BLK"].mean(), "turnovers": g["TO"].mean(),
+        "three_ptm": g["3PM"].mean(), "fgm": g["FGM"].mean(), "fga": g["FGA"].mean(),
+        "ftm": g["FTM"].mean(), "fta": g["FTA"].mean(),
+    })
+    made, tried = g[["FGM", "FTM"]].sum(), g[["FGA", "FTA"]].sum()
+    out["fg_pct"] = (made["FGM"] / tried["FGA"].where(tried["FGA"] > 0)).fillna(0.0)
+    out["ft_pct"] = (made["FTM"] / tried["FTA"].where(tried["FTA"] > 0)).fillna(0.0)
+    return out.rename_axis("player_name").reset_index()
+
+
+def span_game_dates(span: dict) -> tuple[str | None, str | None]:
+    """First and last game date with box scores in the span (None if there are none)."""
+    games = _all_games()
+    start, end = span_dates(span)
+    if start:
+        games = games[games["game_date"] >= start]
+    if end:
+        games = games[games["game_date"] <= end]
+    return (games["game_date"].min(), games["game_date"].max()) if len(games) else (None, None)
+
+
+def player_stats(weight: float | None = None, per_player: bool = True, span: dict | None = None) -> pd.DataFrame:
     """Per-game stats per player: projections, blended with season averages
     once there are box scores (see the module docstring).
 
@@ -156,11 +235,17 @@ def player_stats(weight: float | None = None, per_player: bool = True) -> pd.Dat
     it (like the name matcher) can be cached. weight overrides the saved
     projection weight for one call (a tab's what-if) and isn't cached.
     per_player applies the players' own weights (player_weights()) in place
-    of W; Pricing turns it off unless asked.
+    of W; Pricing turns it off unless asked. span (Pricing tab filters) uses
+    span_stats in place of the full season; it isn't cached.
     """
     global _blended
     if not has_boxscores():
         return projected_stats()
+    if not is_full_season(span):
+        season = span_stats(span)
+        weight = projection_weight() if weight is None else weight
+        overrides = {k: v["weight"] for k, v in player_weights().items()} if per_player else {}
+        return season if weight == 0 and not overrides else blend(projected_stats(), season, weight, overrides)
     season = shared.get_aggregated_stats()
     overrides = {k: v["weight"] for k, v in player_weights().items()} if per_player else {}
     if (weight is not None and weight != projection_weight()) or not per_player:
@@ -258,18 +343,19 @@ def _projected_frame(p: pd.DataFrame) -> pd.DataFrame:
     })
 
 
-def pricing_frame(min_games: int | None, weight: float | None = None, per_player: bool = False) -> pd.DataFrame:
+def pricing_frame(min_games: int | None, weight: float | None = None, per_player: bool = False,
+                  span: dict | None = None) -> pd.DataFrame:
     """player_stats() in the shape PricingManager.get_pricing_dataframe returns.
 
-    min_games applies to the games behind each player's numbers: projected
-    games where there's a projection, real games for a player without one.
-    Players' own projection weights apply only with per_player.
+    g and min_games are the games he really played (in the span, if one is given), also when his
+    numbers are blended with a projection. Players' own projection weights apply only with per_player.
     """
-    df = player_stats(weight, per_player)
+    df = player_stats(weight, per_player, span)
+    played = df["season_games"] if "season_games" in df else df["games_played"]
     if min_games is not None:
-        df = df[df["games_played"] >= min_games]
+        df, played = df[played >= min_games], played[played >= min_games]
     return pd.DataFrame({
-        "Name": df["player_name"], "g": df["games_played"], "mpg": df["minutes_per_game"],
+        "Name": df["player_name"], "g": played, "mpg": df["minutes_per_game"],
         "p/g": df["points"], "3/g": df["three_ptm"], "r/g": df["rebounds"], "a/g": df["assists"],
         "s/g": df["steals"], "b/g": df["blocks"], "to/g": df["turnovers"],
         "fga/g": df["fga"], "fta/g": df["fta"], "fg%": df["fg_pct"], "ft%": df["ft_pct"],

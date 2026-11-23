@@ -70,15 +70,16 @@ def calculate_z_scores(stats_df: pd.DataFrame, sample_subset: Optional[pd.DataFr
 
         z_scores[stat] = z.values
 
-    # Calculate for percentage stats
+    # Percentage stats: impact = attempts x (pct - the pool's pct), where the pool's pct is its makes over
+    # its attempts (weighted by attempts, as BasketballMonster does), not the plain mean of the players' pcts.
     for attempts, perc in perc_stat_pairs:
-        # Calculate value array for subset
-        subset_val = (sample_subset[perc] - sample_subset[perc].mean()) * sample_subset[attempts]
+        pool_pct = (sample_subset[perc] * sample_subset[attempts]).sum() / sample_subset[attempts].sum()
+        subset_val = (sample_subset[perc] - pool_pct) * sample_subset[attempts]
         val_mean = subset_val.mean()
         val_std = subset_val.std()
 
         # Calculate value for all players
-        all_val = (stats_df[perc] - sample_subset[perc].mean()) * stats_df[attempts]
+        all_val = (stats_df[perc] - pool_pct) * stats_df[attempts]
         z = (all_val - val_mean) / val_std
 
         z_scores[perc] = z.values

@@ -1,6 +1,7 @@
 import { withFace } from "./dom.js";
 // A sortable table. columns: [{key, label, fmt?, cls?, render?, style?, player?}]; fmt is a name or a function,
-// style(row) returns inline CSS for the cell; rowClass(row) a class for the whole row.
+// style(row) returns inline CSS for the cell; rowClass(row) a class for the whole row;
+// footer {column key: text or node} adds a totals row at the bottom (it stays there when sorting).
 const FORMATS = {
   int: (v) => Math.round(v).toLocaleString(),
   dec1: (v) => v.toFixed(1),
@@ -15,7 +16,7 @@ function show(value, fmt) {
   return String(value);
 }
 
-export function table(rows, columns, { highlight, onRow, rowClass } = {}) {
+export function table(rows, columns, { highlight, onRow, rowClass, footer } = {}) {
   const wrap = document.createElement("div");
   wrap.className = "table-wrap";
   let sortKey = null;
@@ -37,6 +38,7 @@ export function table(rows, columns, { highlight, onRow, rowClass } = {}) {
       const th = document.createElement("th");
       th.textContent = `${col.label ?? col.key}${col.key === sortKey ? (desc ? " ▾" : " ▴") : ""}`;
       th.className = col.cls || "";
+      if (col.title) th.title = col.title;
       th.onclick = () => {
         desc = sortKey === col.key ? !desc : true;
         sortKey = col.key;
@@ -61,6 +63,16 @@ export function table(rows, columns, { highlight, onRow, rowClass } = {}) {
         else td.textContent = value;
         td.className = col.cls || "";
         if (col.style) td.style.cssText = col.style(row);
+      }
+    }
+    if (footer) {
+      const tr = t.createTFoot().insertRow();
+      for (const col of columns) {
+        const td = tr.insertCell();
+        const value = footer[col.key] ?? "";
+        if (value instanceof Node) td.appendChild(value);
+        else td.textContent = value;
+        td.className = col.cls || "";
       }
     }
     wrap.replaceChildren(t);

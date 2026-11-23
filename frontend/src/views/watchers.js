@@ -194,7 +194,7 @@ export async function render(el, { leagueId, league }) {
         " Changed your lineup since? ", h("button", { class: "secondary tiny", onclick: readYahoo }, "Refresh from Yahoo")));
   }
 
-  // My lineup as last read: every spot in Yahoo's order, who's in it, his game and his Season $,
+  // My lineup as last read: every spot in Yahoo's order, who's in it, his game and his Actual $,
   // plus a shortcut watcher per player: if he's verified as starting, put him in the chosen spot.
   const rosterBox = h("div", { class: "card roster" });
   const quickOut = h("div");
@@ -250,7 +250,7 @@ export async function render(el, { leagueId, league }) {
         { key: "playing", label: "Today", render: playing },
         { key: "status", label: "Status", render: (p) => (p.status ? h("span", { class: "error" }, p.status) : "") },
         {
-          key: "season_price", label: "Season $", cls: "num",
+          key: "season_price", label: "Actual $", cls: "num", title: "What he has been worth so far: season stats only, no projection or player weights. ",
           render: (p) => (p.season_price == null ? "" : p.season_price < 0 ? `-$${(-p.season_price).toFixed(1)}` : `$${p.season_price.toFixed(1)}`),
           style: (p) => (p.season_price < 0 ? "color: var(--error)" : ""),
         },

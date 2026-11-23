@@ -15,12 +15,20 @@ extension (the Yahoo API is closed). See README.md for the flow.
   mimics the `yahoo_fantasy_api` League methods that code calls.
 - `stats_source.py` gives every feature its per-game player stats: the projection CSV before
   box scores, then season averages blended with projections by W (`data/settings.json`); players in
-  `data/player_weights.json` (Player weights tab) get their own W everywhere except Pricing, which opts in
-  (`per_player`). It also creates an empty `boxscores` table, since tracker
+  `data/player_weights.json` (Player weights tab) get their own W everywhere (on the Pricing tab only with "Use player weights and
+  projection" ticked, which also shows Blend $; Actual $ never uses them). It also creates an empty `boxscores` table, since tracker
   queries fail if the table is missing.
 - `names.py` translates Yahoo roster names to the stats' spelling (suffixes, "N. Surname")
   wherever rosters are read; Yahoo's spelling is kept as `yahoo_name`.
-- Set lineups shows each player's Pricing-tab price next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
+- Prices: z-scores are measured against the top nteams x `ROSTER_SIZE` (13) players, percentages weighted by attempts
+  (matches BasketballMonster's player rankings). "Blend $" = the Pricing tab's price (projection blend); "Actual $"
+  (`services.season_prices`) = the same pipeline on season stats only, extended below $1 (`_extended`), so with
+  Projection = 0 and no player weights the top 120 are identical.
+- Pricing tab Filters panel (collapsible; every filter remembered in localStorage `ftna.pricing*`): stats span
+  (full season / past week / 2 weeks / month / last N games / date range) and "only games with X+ minutes" go to
+  `/api/pricing` as `span` → `stats_source.span_stats` (box scores are stored per game in DuckDB `boxscores` and
+  averaged on the fly). Both Blend $ and Actual $ use it; other tabs always use the full season.
+- Set lineups shows each player's Blend $ next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
   planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
   each plan (`/api/balance`, today or later) keeps an auto watcher (`auto: "ris"`, `watch.sync_auto`, built by

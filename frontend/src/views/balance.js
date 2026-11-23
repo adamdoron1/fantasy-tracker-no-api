@@ -101,6 +101,14 @@ export async function renderBalance(el, { quiet = false } = {}) {
 
 const INACTIVE = ["BN", "IL", "IL+", "NA"];
 const PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"];
+// A roster's value: the positive prices summed, and in brackets the negative ones summed.
+function teamValue(players, key) {
+  const values = players.map((p) => p[key]).filter((v) => typeof v === "number");
+  const plus = values.filter((v) => v > 0).reduce((a, b) => a + b, 0);
+  const minus = values.filter((v) => v < 0).reduce((a, b) => a + b, 0);
+  return h("span", {}, money(plus), minus ? [" ", h("span", { style: "color: var(--error)" }, `(${money(minus)})`)] : "");
+}
+
 const money = (v) => (v === null || v === undefined ? "" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
 
 const SLOT_ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN", "IL", "IL+", "NA"];
@@ -243,13 +251,18 @@ function leagueCard(l, redraw) {
           : p.watched ? `${p.name} (unless ${p.watched})` : p.name) },
       { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
       { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
-      { key: "price", label: "Price", cls: "num", render: (p) => money(p.price),
+      { key: "price", label: "Blend $", cls: "num", render: (p) => money(p.price),
+        title: "Season stats blended with the projection (the Projection = games box at the top). Past the top 120 it keeps going under $1 and negative.",
         style: (p) => (p.price < 0 ? "color: var(--error)" : "") },
       ...(punting ? [{ key: "punt_price", label: `Punt $ (${l.punts.join(", ")})`, cls: "num strong", render: (p) => money(p.punt_price),
         style: (p) => (p.punt_price < 0 ? "color: var(--error)" : "") }] : []),
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },
       { key: "planned", label: "Plan", cls: "strong", style: (p) => (!p.ghost && p.planned !== p.slot ? "background: var(--mine)" : ""),
         render: (p) => (p.benchedIf ? `${p.planned} (BN if ${p.benchedIf})` : p.planned) },
-    ], { rowClass: (p) => (p.ghost ? "if-true" : p.watched ? "if-false" : "") }) : null,
+    ], { rowClass: (p) => (p.ghost ? "if-true" : p.watched ? "if-false" : ""), footer: l.players ? {
+      name: "Team total",
+      price: teamValue(l.players, "price"),
+      ...(punting ? { punt_price: teamValue(l.players, "punt_price") } : {}),
+    } : null }) : null,
   );
 }

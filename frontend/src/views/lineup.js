@@ -63,13 +63,12 @@ async function renderLineup(el, { leagueId }) {
   el.replaceChildren(
     head,
     h("p", { class: "muted small" }, `Lineup for ${data.date}, as last read from Yahoo. Locked players' games have started. `
-      + "Season $ is what a player has been worth so far, from his season averages only (no projection or player weights): "
-      + "linear in total z, with the 120th player at $1 and the top 120 adding up to $2,364 (2,400 minus 36 $1 picks); "
-      + "below that it goes under $1 and negative. Players with under 5 games are priced on the same line but don't set it."),
+      + "Actual $ is what a player has been worth so far: the Pricing tab's price on season stats only (no projection or "
+      + "player weights), with everyone past the top 120 kept on the same line, so it goes under $1 and negative."),
     table(rows, [
       { key: "name", label: "Player", player: true },
       {
-        key: "season_price", label: "Season $", cls: "num",
+        key: "season_price", label: "Actual $", cls: "num", title: "What he has been worth so far: season stats only, no projection or player weights. ",
         fmt: (v) => (v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`),
         style: (p) => (p.season_price < 0 ? "color: var(--error)" : ""),
       },

@@ -25,7 +25,7 @@ from ftna.tracker.injury_tracker import load_injuries_from_db, refresh_injury_da
 from ftna.tracker.league_data import YAHOO_TO_STANDARD, LeagueData
 from ftna.tracker.price_manager import get_punt_weights, get_stat_correlation_matrix
 from ftna.tracker.pricing import (
-    calculate_total_z, calculate_z_scores, merge_prices_with_stats, price_players_iterative,
+    calculate_total_z, calculate_z_scores, merge_prices_with_stats,
 )
 from ftna.tracker.rest_of_season_projector import (
     calculate_projected_standings,
@@ -45,6 +45,9 @@ from ftna.tracker.schedule_planner import (
 )
 
 STANDINGS_CATS = ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
+# Players per team in the z-score pool: z-scores are measured against the top num_teams * ROSTER_SIZE
+# players (156 in a 12-team league), as BasketballMonster does.
+ROSTER_SIZE = 13
 
 
 def records(df: pd.DataFrame) -> list[dict]:
@@ -111,8 +114,39 @@ def standings(league_id: str, per_game: bool = False) -> dict:
         df["Total"] = df[[f"{c} pts" for c in cats]].sum(axis=1)
         df = df.sort_values("Total", ascending=False)
     source = ("mixed" if per_game else "yahoo") if has_yahoo else "computed"
+    values = roster_values(league_id)
+    for key in ("value", "value_neg", "punt_value", "punt_value_neg"):
+        df[key] = [values.get(t, {}).get(key) for t in df["Team"]]
     return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap,
-            "points_source": source, "per_game": per_game}
+            "points_source": source, "per_game": per_game, "punts": values.get("", {}).get("punts", [])}
+
+
+def roster_values(league_id: str) -> dict[str, dict]:
+    """{team name: {value, value_neg}}: each roster's Set-lineups prices (services.lineup_prices) summed,
+    positive and negative apart; my team also gets punt_value / punt_value_neg under my saved punt.
+    Key "" holds {"punts"}. Empty without stats."""
+    data = _load_league(league_id) or {}
+    teams = data.get("teams", {})
+    nteams = len(teams) or 12
+    punts = [c for c in store.load_punts().get(league_id, []) if c in PUNTABLE]
+    try:
+        price = cached_lineup_prices(nteams, [])
+        punt_price = cached_lineup_prices(nteams, punts) if punts else {}
+    except Exception:  # no stats yet
+        return {}
+
+    def split(roster: list[dict], prices: dict[str, float]) -> tuple[float, float]:
+        found = [prices[k] for k in (_normalize_name(p["name"]) for p in roster) if k in prices]
+        return round(sum(v for v in found if v > 0), 1), round(sum(v for v in found if v < 0), 1)
+
+    out: dict[str, dict] = {"": {"punts": punts}}
+    for tid, t in teams.items():
+        roster = t.get("roster", [])
+        plus, minus = split(roster, price)
+        out[t.get("name", tid)] = {"value": plus, "value_neg": minus}
+        if punts and tid == data.get("my_team_id"):
+            out[t.get("name", tid)].update(zip(("punt_value", "punt_value_neg"), split(roster, punt_price)))
+    return out
 
 
 def standings_history(league_id: str) -> dict:
@@ -179,6 +213,7 @@ def clear_caches() -> None:
     """Forget computed lookups after the player stats change (new data or weight)."""
     _player_data_cache.clear()
     _games_cache.clear()
+    _lineup_price_cache.clear()
 
 
 def _player_data(end_date: str, num_teams: int, weight: float | None = None) -> tuple:
@@ -334,7 +369,8 @@ def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_play
     z, stats, games, replacement = _player_data(ld.end_date, num_teams, weight)
 
     stats_df = stats_source.pricing_frame(None, weight, per_player=True)
-    prices_df = shared.pricing_manager.calculate_prices(stats_df, nteams=num_teams, budget=200, use_iterative=True)
+    prices_df = shared.pricing_manager.calculate_prices(stats_df, nteams=num_teams, budget=200, use_iterative=True,
+                                                       n_sample=num_teams * ROSTER_SIZE)
     price = {_normalize_name(n): float(p) for n, p in zip(prices_df["Name"], prices_df["Price"]) if pd.notna(p)}
 
     current = {t: _current_totals(ld.team_stats_df, t) for t in team_rosters}
@@ -430,19 +466,22 @@ def free_agents(league_id: str) -> list[dict]:
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
             league_id: str | None, free_agents_only: bool, projection_weight_games: float | None = None,
-            max_overweight: float = 0.0, per_player_weights: bool = False) -> dict:
+            max_overweight: float = 0.0, per_player_weights: bool = False, span: dict | None = None) -> dict:
     """Player prices, with each player's z-score and dollar value per category.
+
+    span (stats_source.span_stats) prices on a part of the season (past week, last N games, a date
+    range, only games with enough minutes) instead of the full season; Actual $ uses it too.
 
     Under a punt, categories are weighted as in DraftUtils: punted ones get no weight, and the others
     are overweighted by how much they correlate with what was punted, scaled by max_overweight.
     A category's dollars are its weighted z times the dollars one unit of total z is worth (the slope
     of price over total z among players above the minimum price), so they can be negative.
     """
-    stats_df = stats_source.pricing_frame(min_games, projection_weight_games, per_player_weights)
+    stats_df = stats_source.pricing_frame(min_games, projection_weight_games, per_player_weights, span)
     punts = punt_categories or []
     prices = shared.pricing_manager.calculate_prices(
         stats_df, nteams=nteams, budget=budget, use_iterative=True, punt_categories=punts or None,
-        max_overweight=max_overweight,
+        max_overweight=max_overweight, n_sample=nteams * ROSTER_SIZE,
     )
     merged = merge_prices_with_stats(stats_df, prices)
     # Each category's z-score (turnovers already flipped, so higher is always better).
@@ -466,7 +505,8 @@ def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: in
     merged = merged.merge(extra, on="Name", how="left")
     if punts:
         # The same players priced with no punts, so each punt price can show its change.
-        base = shared.pricing_manager.calculate_prices(stats_df, nteams=nteams, budget=budget, use_iterative=True)
+        base = shared.pricing_manager.calculate_prices(stats_df, nteams=nteams, budget=budget, use_iterative=True,
+                                                       n_sample=nteams * ROSTER_SIZE)
         base_price = dict(zip(base["Name"], base["Price"]))
         merged["Price_Change"] = merged["Price"] - merged["Name"].map(base_price)
     # Prices come from the total; show the mean over categories. With punts the total is already a
@@ -478,45 +518,38 @@ def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: in
         if free_agents_only:
             merged = merged[merged["Owner"] == ""]
     # What each player has been worth so far on season stats alone (Lineup tab's Season $), for comparison.
-    season = season_prices(nteams, budget)
+    season = season_prices(nteams, budget, punts, max_overweight, span, min_games)
     merged["Season_Price"] = [season.get(_normalize_name(n)) for n in merged["Name"]]
     merged = merged.sort_values("Price", ascending=False)
     return {
         "players": records(merged), "converged": prices.attrs.get("converged"),
         "weights": {c: round(float(w), 3) for c, w in weights.items()}, "dollars_per_z": round(per_z, 2),
         "base_dollars": round(base_dollars, 2),
+        "span_dates": stats_source.span_game_dates(span or {}) if stats_source.has_boxscores() else [None, None],
     }
 
 
-def season_prices(num_teams: int = 12, budget: int = 200, cheap_rounds: int = 3, min_games: int = 5) -> dict[str, float]:
-    """What each player has been worth so far, from his season averages only (no projection, no
-    player weights), by normalized name.
+def season_prices(num_teams: int = 12, budget: int = 200, punts: list[str] | None = None,
+                  max_overweight: float = 0.0, span: dict | None = None,
+                  min_games: int | None = None) -> dict[str, float]:
+    """What each player has been worth so far: the Pricing tab's prices on season stats only (no
+    projection, no player weights, no minimum games), by normalized name. Past the top 120 they stay
+    on the same line (_extended), so they go under $1 and negative. With projection weight 0 and no
+    player weights, the top 120 match the Pricing tab's prices exactly. With punts, priced under them."""
+    frame = stats_source.pricing_frame(min_games, 0, per_player=False, span=span)
+    prices = shared.pricing_manager.calculate_prices(
+        frame, nteams=num_teams, budget=budget, use_iterative=True, n_sample=num_teams * ROSTER_SIZE,
+        punt_categories=punts or None, max_overweight=max_overweight)
+    return _extended(prices)
 
-    Total z is the Pricing tab's (z against the top num_teams * 10 players). Price is linear in it:
-    the (num_teams * 10)th player is exactly $1 and the top num_teams * 10 add up to the league's
-    money minus the $1 players of the last cheap_rounds rounds (12 teams: 2400 - 36). Everyone
-    below follows the same line, so it goes under $1 and negative. Only players with min_games
-    games set the ranking; players with fewer still get a price from the line.
-    """
-    frame = stats_source.pricing_frame(None, 0, per_player=False)
-    n = num_teams * 10
-    pool = frame[frame["g"] >= min_games].reset_index(drop=True)
-    if len(pool) < n:
-        return {}
-    z = price_players_iterative(pool, n_sample=n)  # sorted by Total_Z, best first
-    top = z["Total_Z"].head(n).to_numpy()
-    floor = top[-1]
-    money = num_teams * (budget - cheap_rounds)
-    per_z = (money - n) / float((top - floor).sum())  # each top player: $1 + per_z * (z - floor)
-    out = {_normalize_name(name): 1 + per_z * (tz - floor) for name, tz in zip(z["Name"], z["Total_Z"])}
-    # Players under min_games: their z against the same distribution, on the same line.
-    few = frame[frame["g"] < min_games].reset_index(drop=True)
-    if len(few):
-        sample = pool[pool["Name"].isin(z["Name"].head(n))]
-        few_z = calculate_total_z(calculate_z_scores(few, sample))
-        for name, tz in zip(few["Name"], few_z):
-            out.setdefault(_normalize_name(name), 1 + per_z * (tz - floor))
-    return {k: round(float(v), 1) for k, v in out.items()}
+
+def _extended(prices: pd.DataFrame) -> dict[str, float]:
+    """Prices by normalized name, with everyone at $1 or less moved onto the line the players above
+    $1 follow (price is linear in total z there), so they go under $1 and negative."""
+    above = prices["Price"] > 1
+    slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
+    price = np.where(above, prices["Price"], slope * prices["Total_Z"] + intercept)
+    return {_normalize_name(n): round(float(v), 1) for n, v in zip(prices["Name"], price)}
 
 
 # --- per-player projection weights --------------------------------------------
@@ -700,9 +733,6 @@ data_job = DataJob()
 # higher is better in every category.
 Z_CATS = [("PTS", "p/g"), ("AST", "a/g"), ("REB", "r/g"), ("STL", "s/g"), ("BLK", "b/g"),
           ("3PM", "3/g"), ("TO", "to/g"), ("FG%", "fg%"), ("FT%", "ft%")]
-ROSTER_SIZE = 13  # players per team used to size the z-score comparison pool
-
-
 def _player_z(num_teams: int) -> pd.DataFrame:
     """Per-category z per player against the pool of rosterable players.
 
@@ -799,20 +829,29 @@ def _teams_playing(date: str) -> set[str]:
 PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"]
 
 
-def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int = 5) -> dict[str, float]:
-    """The Pricing tab's prices (its defaults: min 5 games, $200, overweight 0, no player weights),
+def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int | None = None) -> dict[str, float]:
+    """The Pricing tab's prices (its defaults: no minimum games, $200, overweight 0, player weights on),
     by normalized name; with punts, priced under that punt.
 
     The Pricing tab puts everyone past the top 120 at $1 or $0; here they stay on the same line as
     the top 120 (price linear in total z), so they go under $1 and negative.
     """
-    frame = stats_source.pricing_frame(min_games, None, False)
+    frame = stats_source.pricing_frame(min_games, None, True)
     prices = shared.pricing_manager.calculate_prices(
-        frame, nteams=nteams, budget=200, use_iterative=True, punt_categories=punts or None, max_overweight=0.0)
-    above = prices["Price"] > 1
-    slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
-    price = np.where(above, prices["Price"], slope * prices["Total_Z"] + intercept)
-    return {_normalize_name(n): round(float(v), 1) for n, v in zip(prices["Name"], price)}
+        frame, nteams=nteams, budget=200, use_iterative=True, punt_categories=punts or None, max_overweight=0.0,
+        n_sample=nteams * ROSTER_SIZE)
+    return _extended(prices)
+
+
+_lineup_price_cache: dict[tuple, dict[str, float]] = {}
+
+
+def cached_lineup_prices(nteams: int, punts: list[str]) -> dict[str, float]:
+    """lineup_prices, kept until the stats change (clear_caches)."""
+    key = (nteams, tuple(sorted(punts)))
+    if key not in _lineup_price_cache:
+        _lineup_price_cache[key] = lineup_prices(nteams, punts)
+    return _lineup_price_cache[key]
 
 
 RESERVE_Z = 100.0  # added to a roster-if-starting player's z so the planner gives him an active spot first
@@ -850,16 +889,11 @@ def balance_plans(date: str | None) -> dict:
     today = datetime.now(ET).date().isoformat()
     all_watchers = watch.watchers()
     saved_punts = store.load_punts()
-    price_cache: dict[tuple, dict[str, float]] = {}
-
     def prices_for(nteams: int, punts: list[str]) -> dict[str, float]:
-        key = (nteams, tuple(sorted(punts)))
-        if key not in price_cache:
-            try:
-                price_cache[key] = lineup_prices(nteams, punts)
-            except Exception:  # no stats yet: the plan still works without prices
-                price_cache[key] = {}
-        return price_cache[key]
+        try:
+            return cached_lineup_prices(nteams, punts)
+        except Exception:  # no stats yet: the plan still works without prices
+            return {}
 
     leagues_out = []
     for lg in store.list_leagues():

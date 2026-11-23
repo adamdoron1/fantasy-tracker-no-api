@@ -232,3 +232,10 @@ p.warn, li.warn { color: var(--warn); }
 tr.if-false td { color: var(--error); }
 tr.if-true td { color: var(--ok); font-style: italic; }
 .card.fill { margin-top: 16px; }
+tfoot td { font-weight: 600; border-top: 2px solid var(--border); }
+
+/* Collapsible filters panel (Pricing tab). */
+details.filters { padding: 10px 14px; margin-bottom: 12px; }
+details.filters > summary { cursor: pointer; list-style: revert; }
+details.filters[open] > summary { margin-bottom: 4px; }
+details.filters .controls { margin: 6px 0; }
