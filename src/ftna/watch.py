@@ -26,7 +26,7 @@ import duckdb
 import requests
 from bs4 import BeautifulSoup
 
-from ftna import store, yahoo_pages as yp
+from ftna import stattracker, store, yahoo_pages as yp
 from ftna.config import DATA_DIR, DB_PATH
 from ftna.crawl import ANY_SLOT, ET, INACTIVE_SLOTS, OUT_STATUSES, bench_out_moves, crawl
 from ftna.tracker.rest_of_season_projector import _normalize_name
@@ -660,6 +660,9 @@ def page(watch_id: str, http_status: int, html: str, error: str = "") -> None:
         if watch_id in _tests:
             _test_page(_tests[watch_id], http_status, html, error)
             return
+        if watch_id.startswith("st-"):
+            stattracker.page(watch_id[3:], http_status, html, error)
+            return
         if watch_id.startswith("ab-"):
             _ab_page(watch_id[3:], http_status, html, error)
             _ab_save()
@@ -838,4 +841,4 @@ def poll() -> dict:
         ab_fetches, ab_lineups = _ab_poll(seen, may_send)
         _save()
         _ab_save()
-        return {"fetches": fetches + ab_fetches, "lineups": lineups + ab_lineups}
+        return {"fetches": fetches + ab_fetches + stattracker.poll_fetches(), "lineups": lineups + ab_lineups}

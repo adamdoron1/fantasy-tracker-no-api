@@ -33,3 +33,8 @@ export function detectExtension() {
 export function startRefresh(options) {
   send({ type: "refresh", options });
 }
+
+// Downloads for the Stat tracker tab: [{id, url}]; the extension answers {type: "fetched"} when done.
+export function fetchNow(items) {
+  send({ type: "fetch", items });
+}

@@ -64,6 +64,14 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (`"backfill": true`, never over a real snapshot). Chart date D = snapshot day D+1. GP comes from `day_games` jobs (a
   team's past-day page: active slots with MIN > 0, `yp.parse_day_games`; cached in `data/day_games/`), counted back from
   the first real snapshot after the filled days (`Crawl._backfill_gp`). Days still without GP use Yahoo's points.
+- Stats tracker tab (`stattracker.py`, all leagues): Yahoo's StatTracker JSON per league
+  (`pub-api.fantasysports.yahoo.com/fantasy/v3/redzone/nba?league_id=`, cookies, so the extension downloads it:
+  straight away via the app page's port message `fetch` → "fetched", or via the 30 s poll; ids `st-<league>` go
+  through `/api/watch/page`; saved as `data/raw/redzone_<league>.json`). It has every team's players, current spot
+  and what each added up to `lastUpdatedDate` (roto leagues only; dropped players at "--"); sums equal
+  Yahoo's standings. Days after that come from ESPN box scores (summary per game, live) for players in active spots
+  (today: current lineup; an earlier day Yahoo hasn't counted yet: that day's lineups, saved from its last download in
+  `data/stattracker_lineups.json`; the poll queues one download per league after the day's last tip-off). Totals / per game with roto points; auto update every 30 s (Yahoo's part every 5 min).
 - Player photos: `headshots.py` (`/api/headshot?name=`) maps a name to its NBA.com id (box scores, then nba_api's
   static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`).
 - Windows package: `uv run ftna-package` (`package.py`) → `dist/FantasyTracker-Windows.zip`; scripts in `windows/`

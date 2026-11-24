@@ -23,6 +23,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((msg) => {
     if (msg.type === "ping") send(port, { type: "hello", running, version: chrome.runtime.getManifest().version });
     else if (msg.type === "refresh") refresh(port, msg.options || {});
+    else if (msg.type === "fetch") fetchNow(port, msg.items || []);
   });
 });
 
@@ -49,6 +50,16 @@ async function watchPoll() {
   } finally {
     polling = false;
   }
+}
+
+// Downloads the app page asks for right away (the Stat tracker tab's data), all at once; each goes to
+// the backend like a watcher check's page, then the page hears "fetched".
+async function fetchNow(port, items) {
+  await Promise.allSettled(items.map(async (f) => {
+    const page = await download({ url: f.url });
+    await api("/api/watch/page", { id: f.id, status: page.status, html: page.html, error: page.error || "" });
+  }));
+  send(port, { type: "fetched", ids: items.map((f) => f.id) });
 }
 
 function send(port, msg) {

@@ -15,11 +15,13 @@ import * as data from "./views/data.js";
 import * as playerWeights from "./views/player_weights.js";
 import * as watchers from "./views/watchers.js";
 import * as trends from "./views/trends.js";
+import * as stattracker from "./views/stattracker.js";
 
 // main: the everyday tabs, on the left; the rest sit on the right under "Less interesting features".
 const VIEWS = [
   { id: "standings", label: "Standings", view: standings, main: true },
   { id: "trends", label: "Trends", view: trends, main: true },
+  { id: "stattracker", label: "Stats tracker", view: stattracker, main: true, global: true },
   { id: "pricing", label: "Pricing", view: pricing, main: true },
   { id: "lineup", label: "Lineup", view: lineup, main: true },
   { id: "watchers", label: "Watchers", view: watchers, main: true },
@@ -100,7 +102,7 @@ function render() {
   } else {
     notice("");
   }
-  entry.view.render(el, { league: lg, leagueId: state.leagueId, refresh });
+  entry.view.render(el, { league: lg, leagueId: state.leagueId, refresh, hasExtension: () => state.hasExtension });
 }
 
 async function loadLeagues() {

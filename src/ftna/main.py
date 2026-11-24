@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import headshots, matchup, names, services, stats_source, store, watch
+from ftna import headshots, matchup, names, services, stats_source, stattracker, store, watch
 from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
 from ftna.tracker.rest_of_season_projector import _normalize_name
@@ -186,6 +186,22 @@ def watch_poll():
 def watch_page(body: WatchPage):
     watch.page(body.id, body.status, body.html, body.error)
     return {"ok": True}
+
+
+class StatTrackerRefresh(BaseModel):
+    direct: bool = False  # the app page hands the downloads to the extension itself
+
+
+@app.post("/api/stattracker/refresh")
+def stattracker_refresh(body: StatTrackerRefresh):
+    """Queue a download of every league's StatTracker data from Yahoo."""
+    return {"fetches": stattracker.refresh(direct=body.direct)}
+
+
+@app.get("/api/stattracker")
+def stattracker_tables():
+    """Every league's live totals and per-game table."""
+    return stattracker.tables()
 
 
 @app.post("/api/watch/test")
