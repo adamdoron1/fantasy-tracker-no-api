@@ -289,3 +289,8 @@ details.team-pick summary { cursor: pointer; }
 .pricechart g.series.focus circle.pt { r: 4; }
 .pricechart rect.band { fill: var(--accent); fill-opacity: 0.12; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; }
 .pricechart g.series.label text.end { fill: var(--text); }
+
+/* Free agents tab */
+.league-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.league-chip { padding: 1px 8px; border-radius: 999px; background: var(--cell-on); font-size: 12px; white-space: nowrap; }
+.league-chip.on { background: var(--accent); color: var(--accent-text); }

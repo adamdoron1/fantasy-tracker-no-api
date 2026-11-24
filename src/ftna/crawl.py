@@ -617,10 +617,13 @@ class Crawl:
                 league["warnings"].append(f"Settings page: '{key}' not found")
         store.save_league(league)
         if h2h:
-            # Only this week's matchup is needed: my team page links to it,
-            # and _on_team then queues the matchup and the opponent's page.
+            # My team page links to this week's matchup: _on_team then queues the matchup page. Every other
+            # team's page is read too, so all rosters are current (the Rare free agents tab needs them).
             self._add(yp.team_url(job.league_id, league["my_team_id"]), "team",
                       league_id=job.league_id, team_id=league["my_team_id"])
+            for team_id in range(1, (settings.get("num_teams") or 0) + 1):
+                if str(team_id) != league["my_team_id"]:
+                    self._add(yp.team_url(job.league_id, str(team_id)), "team", league_id=job.league_id, team_id=str(team_id))
             return
         # Yahoo numbers a league's teams 1..N, so the team pages can be
         # fetched without first reading the standings.
@@ -662,6 +665,7 @@ class Crawl:
             team["name"] = own_name
         team.setdefault("name", f"Team {job.team_id}")
         team["roster"] = roster
+        team["read_at"] = datetime.now(ET).isoformat(timespec="seconds")
         h2h = "head" in league.get("scoring_type", "").lower()
         if h2h and job.team_id == league.get("my_team_id"):
             link = yp.parse_matchup_link(html, job.league_id)
@@ -674,7 +678,8 @@ class Crawl:
                 store.save_league(league)
                 self._add(yp.matchup_url(job.league_id, link["week"], link["mid1"], link["mid2"]), "matchup",
                           league_id=job.league_id)
-                self._add(yp.team_url(job.league_id, opponent), "team", league_id=job.league_id, team_id=opponent)
+                if not league.get("settings", {}).get("num_teams"):  # otherwise every team is queued already
+                    self._add(yp.team_url(job.league_id, opponent), "team", league_id=job.league_id, team_id=opponent)
         league["fetched_at"] = datetime.now(ET).isoformat(timespec="seconds")
         store.save_league(league)
         if self._history and not h2h and job.team_id == league.get("my_team_id"):

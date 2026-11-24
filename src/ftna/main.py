@@ -251,6 +251,12 @@ def get_standings_history(league_id: str):
     return services.standings_history(league_id)
 
 
+@app.get("/api/availability")
+def get_availability():
+    """Players rostered in some leagues and free in others (Rare free agents tab)."""
+    return services.availability()
+
+
 @app.get("/api/price-trends")
 def get_price_trends(league_id: str | None = None):
     """Every player's Actual $ per game day since opening night (Price trends tab)."""

@@ -183,6 +183,47 @@ def price_trends(league_id: str | None) -> dict:
     return {"days": cached["days"], "nteams": nteams, "my_team": my_team, "players": players}
 
 
+def availability() -> dict:
+    """Rare free agents tab: players on a roster in at least one league and free in at least one other, with the
+    leagues on each side, his Actual $ and Blend $, ranked by how many leagues roster him."""
+    leagues, partial = [], []
+    for lg in store.list_leagues():
+        data = _load_league(lg["league_id"]) or {}
+        name = lg.get("name", lg["league_id"])
+        # Who's free is only known when every roster is current: all teams read, on the same refresh day.
+        teams = data.get("teams", {}).values()
+        n = (data.get("settings") or {}).get("num_teams") or len(teams)
+        days = {(t.get("read_at") or "")[:10] for t in teams if t.get("roster")}
+        h2h = "head" in data.get("scoring_type", "").lower()
+        if sum(bool(t.get("roster")) for t in teams) < n or len(days) > 1 or (h2h and days == {""}):
+            partial.append(name)
+        else:
+            leagues.append((lg["league_id"], name, data))
+    players: dict[str, dict] = {}
+    for league_id, name, data in leagues:
+        for tid, t in data.get("teams", {}).items():
+            for p in t.get("roster", []):
+                key = _normalize_name(p["name"])
+                entry = players.setdefault(key, {"name": p["name"], "nba_team": p.get("editorial_team_abbr", ""),
+                                                 "status": p.get("status", ""), "rostered": {}})
+                entry["rostered"][league_id] = {"team": t.get("name", tid), "mine": tid == data.get("my_team_id")}
+    try:
+        actual = cached_lineup_prices(12, [], actual=True)
+        blend = cached_lineup_prices(12, [])
+    except Exception:  # no stats yet
+        actual, blend = {}, {}
+    league_names = {league_id: name for league_id, name, _ in leagues}
+    out = []
+    for key, entry in players.items():
+        free = [league_id for league_id in league_names if league_id not in entry["rostered"]]
+        if not free:
+            continue
+        out.append({**entry, "key": key, "free": free, "n_rostered": len(entry["rostered"]),
+                    "actual": actual.get(key), "blend": blend.get(key)})
+    out.sort(key=lambda r: (-r["n_rostered"], -(r["actual"] if r["actual"] is not None else -1e9)))
+    return {"leagues": [{"league_id": i, "name": n} for i, n in league_names.items()], "partial": partial, "players": out}
+
+
 def team_prices(league_id: str, team: str) -> dict:
     """One team's roster priced, for the Standings tab's breakdown: Actual $ per player (the Set lineups
     scale, extended below $1), and for my team Punt $ (Actual $ under my saved punt)."""

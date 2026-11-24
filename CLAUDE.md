@@ -67,6 +67,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (`"backfill": true`, never over a real snapshot). Chart date D = snapshot day D+1. GP comes from `day_games` jobs (a
   team's past-day page: active slots with MIN > 0, `yp.parse_day_games`; cached in `data/day_games/`), counted back from
   the first real snapshot after the filled days (`Crawl._backfill_gp`). Days still without GP use Yahoo's points.
+- Rare free agents tab (`services.availability`, `/api/availability`, `views/availability.js`, all leagues): players rostered
+  in some leagues and free in others, ranked by leagues rostered, then Actual $. A league counts only when every team's
+  roster is current (all `num_teams` read on one day, `team.read_at`); H2H refreshes now read every team too.
 - Price trends tab (`services.price_trends`, `/api/price-trends`, `views/pricetrends.js`): every player's Actual $ after each
   game day (`season_prices` with span range ending that day; days too early to price stay null), cached until the box
   scores change. SVG line chart: pick players / a fantasy or NBA team's players (max 16: the 8 `--team-N` hues, then

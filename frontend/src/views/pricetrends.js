@@ -14,7 +14,7 @@ const M = { top: 16, right: 132, bottom: 30, left: 52 };
 const RANGES = [["all", "Since opening night"], ["30", "Last 30 days"], ["14", "Last 14 days"]];
 const PICKS_KEY = "ftna.trendPicks";
 
-const fold = (s) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const money = (v) => (v == null ? "—" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
 const signed = (v) => (v == null ? "—" : `${v > 0 ? "+" : v < 0 ? "-" : ""}$${Math.abs(v).toFixed(1)}`);
 const dayLabel = (d) => new Date(`${d}T12:00:00`).toLocaleDateString([], { month: "short", day: "numeric" });
