@@ -149,6 +149,40 @@ def roster_values(league_id: str) -> dict[str, dict]:
     return out
 
 
+_trend_cache: dict[tuple, dict] = {}
+
+
+def price_trends(league_id: str | None) -> dict:
+    """Price trends tab: every player's Actual $ as of each game day since opening night (season stats up
+    to and including that day, priced against the league as it stood then; extended below $1), with his
+    NBA team and fantasy owner. ``prices`` holds None for days before his first game."""
+    lg = _load_league(league_id) if league_id else None
+    nteams = len((lg or {}).get("teams", {})) or 12
+    games = stats_source._all_games()
+    days = sorted(games["game_date"].unique())
+    key = (nteams, len(games), days[-1] if days else "")
+    if key not in _trend_cache:
+        teams = watch.player_teams()
+        info = {_normalize_name(n): {"name": n, "nba_team": teams.get(n, "")} for n in games["name"].unique()}
+        series: dict[str, list[float | None]] = {k: [None] * len(days) for k in info}
+        for i, day in enumerate(days):
+            try:
+                day_prices = season_prices(nteams, span={"kind": "range", "end": day})
+            except (TypeError, ValueError):  # the first night(s): too few players to price
+                continue
+            for k, v in day_prices.items():
+                if k in series:
+                    series[k][i] = round(float(v), 1)
+        _trend_cache[key] = {"days": days, "info": info, "series": series}
+    cached = _trend_cache[key]
+    owners = _owners(league_id) if league_id else {}
+    players = [{"key": k, **v, "owner": owners.get(k, ""), "prices": cached["series"][k]}
+               for k, v in cached["info"].items()]
+    players.sort(key=lambda p: -(p["prices"][-1] if p["prices"] and p["prices"][-1] is not None else -1e9))
+    my_team = ((lg or {}).get("teams", {}).get((lg or {}).get("my_team_id"), {}) or {}).get("name", "")
+    return {"days": cached["days"], "nteams": nteams, "my_team": my_team, "players": players}
+
+
 def team_prices(league_id: str, team: str) -> dict:
     """One team's roster priced, for the Standings tab's breakdown: Actual $ per player (the Set lineups
     scale, extended below $1), and for my team Punt $ (Actual $ under my saved punt)."""
@@ -236,6 +270,7 @@ def clear_caches() -> None:
     _player_data_cache.clear()
     _games_cache.clear()
     _lineup_price_cache.clear()
+    _trend_cache.clear()
 
 
 def _player_data(end_date: str, num_teams: int, weight: float | None = None) -> tuple:

@@ -247,3 +247,45 @@ details.team-pick summary { cursor: pointer; }
 .team-pick-list { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 4px; min-width: 220px;
   max-height: 320px; overflow-y: auto; padding: 8px; margin-top: 4px; background: var(--surface);
   border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15); }
+
+/* Price trends tab */
+.suggest-wrap { position: relative; }
+.suggest { position: absolute; z-index: 6; top: 100%; left: 0; min-width: 320px; margin-top: 2px; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15); overflow: hidden; }
+.suggest-item { text-align: left; border: 0; border-radius: 0; background: none; color: var(--text); padding: 6px 10px; }
+.suggest-item:hover, .suggest-item:focus { background: var(--mine); }
+.price-legend .chip { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+.price-legend .chip button { border: 0; background: none; color: var(--text); padding: 2px 4px 2px 10px; }
+.price-legend .chip .chip-x { padding: 2px 9px 2px 4px; color: var(--muted); }
+.price-legend .chip.off .chip-main { opacity: 0.45; text-decoration: line-through; }
+.price-legend i, .chart-tip i, .price-table i { display: inline-block; width: 14px; height: 0; border-top: 3px solid var(--c);
+  margin-right: 6px; vertical-align: middle; border-radius: 2px; }
+.price-legend i.dashed, .chart-tip i.dashed, .price-table i.dashed { border-top-style: dashed; }
+.price-chart { position: relative; overflow: hidden; }
+.price-chart .pad { padding: 24px 16px; margin: 0; }
+.pricechart { display: block; width: 100%; height: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pricechart:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pricechart .grid line.major { stroke: var(--border); }
+.pricechart .grid line.zero { stroke: var(--muted); stroke-width: 1.25; }
+.pricechart .grid line.minor { stroke: var(--muted); opacity: 0.6; }
+.pricechart text.tick { fill: var(--muted); }
+.pricechart g.series { color: var(--c); transition: opacity 0.15s; }
+.pricechart path.line { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.pricechart path.line.dashed { stroke-dasharray: 6 4; }
+.pricechart text.end { fill: var(--text); font-size: 11px; }
+.pricechart.focusing g.series:not(.focus) { opacity: 0.2; }
+.pricechart g.series.focus path.line { stroke-width: 3; }
+.pricechart g.series.focus text.end { font-weight: 700; }
+.pricechart line.cross { stroke: var(--muted); stroke-width: 1; }
+.pricechart .dots circle { fill: var(--c); stroke: var(--surface); stroke-width: 2; }
+.pricechart rect.overlay { fill: transparent; cursor: crosshair; }
+.chart-tip { position: absolute; z-index: 4; pointer-events: none; min-width: 180px; padding: 8px 10px; font-size: 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); }
+.chart-tip .tip-head { font-weight: 600; margin-bottom: 4px; color: var(--muted); }
+.chart-tip .tip-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; line-height: 1.6; }
+.chart-tip .tip-row strong { min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+.chart-tip .tip-row.focus .tip-name { font-weight: 700; }
+.pricechart circle.pt { fill: currentColor; stroke: var(--surface); stroke-width: 1.5; }
+.pricechart g.series.focus circle.pt { r: 4; }
+.pricechart rect.band { fill: var(--accent); fill-opacity: 0.12; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; }
+.pricechart g.series.label text.end { fill: var(--text); }

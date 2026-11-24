@@ -16,6 +16,7 @@ import * as playerWeights from "./views/player_weights.js";
 import * as watchers from "./views/watchers.js";
 import * as trends from "./views/trends.js";
 import * as stattracker from "./views/stattracker.js";
+import * as pricetrends from "./views/pricetrends.js";
 
 // main: the everyday tabs, on the left; the rest sit on the right under "Less interesting features".
 const VIEWS = [
@@ -23,6 +24,7 @@ const VIEWS = [
   { id: "trends", label: "Trends", view: trends, main: true },
   { id: "stattracker", label: "Stats tracker", view: stattracker, main: true, global: true },
   { id: "pricing", label: "Pricing", view: pricing, main: true },
+  { id: "pricetrends", label: "Price trends", view: pricetrends, main: true, global: true },
   { id: "lineup", label: "Lineup", view: lineup, main: true },
   { id: "watchers", label: "Watchers", view: watchers, main: true },
   { id: "teamz", label: "Team z", view: teamz },
