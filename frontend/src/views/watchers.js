@@ -53,9 +53,11 @@ export async function render(el, { leagueId, league }) {
   const intro = h("p", { class: "muted small" },
     "A watcher looks a player up on Yahoo every few minutes (the league's Players page for his NBA team, so he "
     + "doesn't have to be on any roster). As soon as Yahoo shows him with the chosen status, it moves your player "
-    + "into the spot you chose, benching the player in it (none if it's empty), with no confirmation. If the "
-    + "lineup has changed by then, it uses an empty spot of that position, or does nothing rather than bench "
-    + "someone else. It stops when your player's game starts. It needs the "
+    + "into the spot you chose, benching the player in it (none if it's empty), with no confirmation. If that spot "
+    + "has been filled since, or you chose \"any open spot\", it fits him in: an empty spot he can play, moving players "
+    + "with a game between spots if that makes room, or benching a player without a game today; never one who plays. "
+    + "Several \"any open spot\" watchers keep room for each other where possible, else the higher priority goes first. "
+    + "It stops when your player's game starts. It needs the "
     + "backend running and Chrome open with the extension; the computer must stay awake.");
 
   // Reads today's lineup from Yahoo; the page redraws when the extension is done.
@@ -67,15 +69,21 @@ export async function render(el, { leagueId, league }) {
 
   // Every starting spot, in Yahoo's position order: who holds it now, or empty.
   const ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util"];
+  const ACTIVE_SLOTS = new Set(ORDER);
   const spots = lineup.players ? [
     ...lineup.players.filter((p) => ORDER.includes(p.slot)).map((p) => ({ slot: p.slot, holder: p })),
     ...(lineup.empty || []).filter((e) => ORDER.includes(e)).map((e) => ({ slot: e, holder: null })),
   ].sort((a, b) => ORDER.indexOf(a.slot) - ORDER.indexOf(b.slot)) : [];
   const spotsFor = (p) => spots.filter((sp) => p?.options.includes(sp.slot) && sp.holder?.player_id !== p.player_id);
   const spotLabel = (sp) => (sp.holder ? `${sp.slot} · ${sp.holder.name} → bench${sp.holder.locked ? " (locked!)" : ""}` : `${sp.slot} · empty`);
+  // "Any open spot": the backend fits him in when it runs (crawl.place_player).
+  const ANY = { slot: "ANY", holder: null };
+  const ANY_LABEL = "any open spot (benches only players without a game)";
+  const spotOf = (value) => (value === "BN" ? { slot: "BN", holder: null } : value === "ANY" ? ANY : spots[Number(value)]);
+  const target = (w) => (w.slot === "BN" ? "bench" : w.slot === "ANY" ? "any open spot" : w.slot);
 
   function watcherBody(p, sp, trig) {
-    const holder = sp.slot === "BN" ? null : sp.holder;
+    const holder = sp.slot === "BN" || sp.slot === "ANY" ? null : sp.holder;
     return {
       league_id: leagueId, team_id: lineup.team_id, player_id: p.player_id, player_name: p.name, nba_team: p.nba_team,
       player_status: p.status || "", slot: sp.slot,
@@ -131,7 +139,8 @@ export async function render(el, { leagueId, league }) {
     const spot = h("select");
     const fillSpots = () => {
       const p = movable.find((x) => x.player_id === player.value);
-      spot.replaceChildren(...spotsFor(p).map((sp) => h("option", { value: spots.indexOf(sp) }, spotLabel(sp))),
+      spot.replaceChildren(...(p && !ACTIVE_SLOTS.has(p.slot) && spotsFor(p).length ? [h("option", { value: "ANY" }, ANY_LABEL)] : []),
+        ...spotsFor(p).map((sp) => h("option", { value: spots.indexOf(sp) }, spotLabel(sp))),
         ...(p && p.slot !== "BN" ? [h("option", { value: "BN" }, "the bench (BN)")] : []));
       if (!spot.options.length) spot.append(h("option", { value: "" }, "no starting spot he can play"));
     };
@@ -170,7 +179,7 @@ export async function render(el, { leagueId, league }) {
 
     async function add() {
       const p = movable.find((x) => x.player_id === player.value);
-      const sp = spot.value === "BN" ? { slot: "BN", holder: null } : spots[Number(spot.value)];
+      const sp = spotOf(spot.value);
       if (!trigger.value.trim()) return status.replaceChildren(message("Name the player to watch.", "error"));
       if (spot.value === "" || !sp) return status.replaceChildren(message("Pick the spot to put him in.", "error"));
       submitWatcher(watcherBody(p, sp, {
@@ -211,18 +220,19 @@ export async function render(el, { leagueId, league }) {
           h("input", { type: "checkbox", checked: true, disabled: !live.has(w.state), onchange: async () => {
             await post(`/api/watchers/${w.id}/remove`);
             drawList();
-          } }), ` → ${w.slot}${w.bench_name ? ` (${w.bench_name} out)` : ""}${w.state === "done" ? " ✓" : ""}`);
+          } }), ` → ${target(w)}${w.bench_name ? ` (${w.bench_name} out)` : ""}${w.state === "done" ? " ✓" : ""}`);
       }
       if (ACTIVE.has(p.slot)) return ""; // already in an active spot: nothing to move him into
       if (lineup.date !== todayET()) return h("span", { class: "muted", title: "This lineup isn't today's: refresh from Yahoo first" }, "refresh first");
       const options = spotsFor(p);
       if (!options.length || !p.opponent) return h("span", { class: "muted" }, p.opponent ? "no spot" : "no game");
       const sel = h("select", { class: "small", onchange: (e) => { quickSpot[p.player_id] = e.target.value; } },
+        h("option", { value: "ANY", selected: (quickSpot[p.player_id] ?? "ANY") === "ANY" }, "any open spot"),
         options.map((sp) => h("option", { value: spots.indexOf(sp), selected: String(spots.indexOf(sp)) === quickSpot[p.player_id] }, spotLabel(sp))));
       const box = h("input", { type: "checkbox", onchange: () => {
         box.disabled = true;
         quickOut.replaceChildren(message(`Checking a watcher for ${p.name}…`));
-        submitWatcher(watcherBody(p, spots[Number(sel.value)], {
+        submitWatcher(watcherBody(p, spotOf(sel.value), {
           date: lineup.date, trigger_name: p.name, trigger_team: p.nba_team, trigger: "starts",
         }), quickOut);
       } });
@@ -256,7 +266,7 @@ export async function render(el, { leagueId, league }) {
         },
         { key: "quick", label: "If starts →", render: quick },
       ], { highlight: (p) => ACTIVE.has(p.slot) && !p.empty }),
-      h("p", { class: "muted small" }, "If starts →: tick to add a watcher that moves the player into the chosen spot once "
+      h("p", { class: "muted small" }, "If starts →: tick to add a watcher that moves the player into the chosen spot (\"any open spot\" lets it pick) once "
         + "BasketballMonster shows him in his team's verified starting lineup (about 30 minutes before tip-off). "
         + "Untick to remove it. It shows in the watcher list below like any other."),
       quickOut);
@@ -329,7 +339,9 @@ export async function render(el, { leagueId, league }) {
         h("button", { class: "secondary tiny", title: "Lower priority", onclick: () => reorder(w, 1) }, "↓"))) },
       { key: "trigger_name", label: "When", render: (w) => `${w.trigger_name} (${w.trigger_team || "?"}) ${WHEN[w.trigger] || w.trigger}` },
       { key: "player_name", label: "Move", render: (w) => (w.slot === "BN" ? `${w.player_name} → bench`
-        : `${w.player_name} → ${w.slot}${w.bench_name ? ` (bench ${w.bench_name})` : " (empty spot)"}`) },
+        : w.slot === "ANY" ? `${w.player_name} → any open spot`
+          : `${w.player_name} → ${w.slot}${w.bench_name ? ` (bench ${w.bench_name})` : " (empty spot)"}`)
+        + (w.auto === "ris" ? " · roster if starting" : "") },
       { key: "state", label: "State", render: (w) => h("span", { class: w.state === "failed" ? "error" : w.state === "done" ? "ok-text" : "" }, STATES[w.state] || w.state) },
       { key: "last_status", label: "Status" },
       { key: "checked", label: "Checked", render: (w) => time(w.checked) },

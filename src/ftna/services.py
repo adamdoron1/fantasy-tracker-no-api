@@ -857,16 +857,22 @@ def cached_lineup_prices(nteams: int, punts: list[str]) -> dict[str, float]:
 RESERVE_Z = 100.0  # added to a roster-if-starting player's z so the planner gives him an active spot first
 
 
-def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], reserved: dict[str, str]) -> list[dict]:
+def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], reserved: dict[str, str],
+                  bench_if_not: list[str]) -> list[dict]:
     """Watcher bodies for the roster-if-starting players: if he's in a verified starting lineup, into
-    the active spot the plan keeps empty for him (reserved: {player_id: slot}), so nobody is benched."""
+    the active spot the plan keeps empty for him (reserved: {player_id: slot}; if it's been filled since,
+    the watcher finds him another, see crawl.place_player); and for each of bench_if_not, to BN if his
+    team's verified lineup doesn't have him (also after he was moved in: a late scratch)."""
     by_id = {p["player_id"]: p for p in players}
-    return [{"league_id": lg["league_id"], "team_id": team_id, "date": date, "player_id": pid,
-             "player_name": by_id[pid]["name"], "nba_team": by_id[pid]["nba_team"],
-             "player_status": by_id[pid]["status"], "slot": slot,
-             "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
-             "trigger_name": by_id[pid]["name"], "trigger_team": by_id[pid]["nba_team"], "trigger": "starts",
-             "every_min": 2} for pid, slot in reserved.items()]
+    body = lambda pid, slot, trigger: {  # noqa: E731
+        "league_id": lg["league_id"], "team_id": team_id, "date": date, "player_id": pid,
+        "player_name": by_id[pid]["name"], "nba_team": by_id[pid]["nba_team"],
+        "player_status": by_id[pid]["status"], "slot": slot,
+        "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
+        "trigger_name": by_id[pid]["name"], "trigger_team": by_id[pid]["nba_team"], "trigger": trigger,
+        "every_min": 2}
+    return ([body(pid, slot, "starts") for pid, slot in reserved.items()]
+            + [body(pid, "BN", "not_starting") for pid in bench_if_not])
 
 
 def balance_plans(date: str | None) -> dict:
@@ -919,6 +925,10 @@ def balance_plans(date: str | None) -> dict:
         # Moved in (or being moved in) by a watcher today: planned like anyone else from then on.
         moved_in = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
                     and w["slot"] != "BN" and w["state"] in ("triggered", "sending", "done")}
+        # Benched by his "not starting" watcher: stays on BN for the day (no spot kept open for him).
+        scratched = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
+                     and w["slot"] == "BN" and w.get("auto") == "ris" and w["state"] == "done"}
+        moved_in -= scratched
         for p in read["form"]["players"]:
             nba = _YAHOO_TO_ESPN.get(p["nba_team"], p["nba_team"])
             known = z.get(_normalize_name(names.to_stats_name(p["name"])))
@@ -937,7 +947,8 @@ def balance_plans(date: str | None) -> dict:
         # active spot he's eligible for; that spot is then left empty and he waits on BN, so the watcher can move
         # him in without benching anyone. One without a game stays on BN, as do-not-roster.
         waiting = {p["player_id"] for p in players if p["ris"] and p["player_id"] not in moved_in and not p["locked"]}
-        reserve = {p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]}
+        reserve = {p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]
+                   and p["player_id"] not in scratched}
         try:
             result_plan = balance.plan(
                 [{**p, "dnr": p["dnr"] or (p["player_id"] in waiting and p["player_id"] not in reserve),
@@ -968,7 +979,10 @@ def balance_plans(date: str | None) -> dict:
         price = prices_for(nteams, [])
         punt_price = prices_for(nteams, punts) if punts else {}
         if date >= today:
-            wanted = _ris_watchers(lg, team_id, date, players, reserved)
+            # Bench him if his verified lineup doesn't have him: every roster-if-starting player with a game
+            # today, also one already moved in (a late scratch).
+            bench_if_not = [p["player_id"] for p in players if p["ris"] and p["playing"] and not p["locked"]]
+            wanted = _ris_watchers(lg, team_id, date, players, reserved, bench_if_not)
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
                                                     "trigger", "trigger_name", "state", "auto")}

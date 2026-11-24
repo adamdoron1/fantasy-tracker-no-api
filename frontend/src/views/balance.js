@@ -124,14 +124,17 @@ function planRows(l) {
   for (const w of l.watchers || []) {
     const p = byId[w.player_id];
     if (!p) continue;
+    if (w.slot === "BN" && p.planned === "BN") continue; // a bench-if-not-starting watcher for a player already on BN
+    const any = w.slot === "ANY"; // "any open spot": shown after the last active spot
     const when = w.trigger_name === w.player_name ? WHEN[w.trigger] || w.trigger
       : `${w.trigger_name} ${WHEN[w.trigger] || w.trigger}`;
     p.watched = p.watched ? `${p.watched} / ${when}` : when;
-    const ghost = { ...p, ghost: true, when, planned: w.slot, watched: null, benchedIf: null };
+    const ghost = { ...p, ghost: true, when, planned: any ? "any open spot" : w.slot, watched: null, benchedIf: null };
+    const spot = any ? "Util" : w.slot;
     const holder = w.bench_id && byId[w.bench_id];
     if (holder) holder.benchedIf = holder.benchedIf ? `${holder.benchedIf} / ${p.name} ${when}` : `${p.name} ${when}`;
-    let at = holder ? rows.indexOf(holder) : rows.findLastIndex((r) => !r.ghost && order(r.planned) <= order(w.slot));
-    while (rows[at + 1]?.ghost && rows[at + 1].planned === w.slot) at += 1; // after earlier ghosts of that spot
+    let at = holder ? rows.indexOf(holder) : rows.findLastIndex((r) => !r.ghost && order(r.planned) <= order(spot));
+    while (rows[at + 1]?.ghost && rows[at + 1].planned === ghost.planned) at += 1; // after earlier ghosts of that spot
     rows.splice(at + 1, 0, ghost);
   }
   return rows;

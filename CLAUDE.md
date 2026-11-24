@@ -31,8 +31,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Set lineups shows each player's Blend $ next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
   planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
-  each plan (`/api/balance`, today or later) keeps an auto watcher (`auto: "ris"`, `watch.sync_auto`, built by
-  `services._ris_watchers`) that moves him into that empty spot once he's in a verified starting lineup, benching nobody.
+  each plan (`/api/balance`, today or later) keeps auto watchers (`auto: "ris"`, `watch.sync_auto`, built by
+  `services._ris_watchers`): one moves him into that spot once he's in a verified starting lineup, the other benches
+  him if the verified lineup doesn't have him (also after he was moved in; then he stays on BN that day).
   Without a game he stays on BN like do-not-roster.
   The table shows each watched player in red where he stays and in green where the watcher would put him.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
@@ -45,10 +46,16 @@ extension (the Yahoo API is closed). See README.md for the flow.
   benched player's game (`deadline`); watchers of one lineup that clash (`watch._clash`: same spot, or same player
   to different places) get a `priority`; at run time a lower one never moves what a higher one placed (`protected`),
   a higher one may bench what a lower one placed (`may_bench`), and a lower one after a higher one is `skipped`.
+  Target spot "ANY" (any open spot), and the fallback when a chosen spot was filled since: `crawl.place_player`, a
+  small exact assignment (bitmask DP) over the unlocked active spots: players with a game keep an active spot (may
+  move), players without one may be benched, fewest changes win; other pending ANY watchers' players (`reserve`, by
+  priority) get room kept where possible. ANY watchers never clash over a spot.
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend
   (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
+  A league's day ends only when the page shows no unlocked starter with a game *and* ESPN has no starter's game
+  still "pre" (otherwise the page is saved to `data/raw/autobench_<league>.html` and checks go on).
 - Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,
   `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
   "Fill days from Yahoo" (Trends tab) rebuilds missing days from Yahoo's standings chart (`viewstandingschart`:

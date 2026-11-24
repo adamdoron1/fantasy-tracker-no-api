@@ -28,7 +28,7 @@ from bs4 import BeautifulSoup
 
 from ftna import store, yahoo_pages as yp
 from ftna.config import DATA_DIR, DB_PATH
-from ftna.crawl import ET, INACTIVE_SLOTS, OUT_STATUSES, bench_out_moves, crawl
+from ftna.crawl import ANY_SLOT, ET, INACTIVE_SLOTS, OUT_STATUSES, bench_out_moves, crawl
 from ftna.tracker.rest_of_season_projector import _normalize_name
 
 PATH = DATA_DIR / "watchers.json"
@@ -222,20 +222,32 @@ def _deadline(w: dict) -> datetime:
     return datetime.fromisoformat(w.get("deadline") or w["game_start"])
 
 
+def _target(w: dict) -> str:
+    """Where the watcher moves its player, in words."""
+    return {"BN": "the bench", ANY_SLOT: "any open spot"}.get(w["slot"], w["slot"])
+
+
 def _move_text(w: dict) -> str:
     if w["slot"] == "BN":
         return f"bench {w['player_name']}"
+    if w["slot"] == ANY_SLOT:
+        return f"{w['player_name']} → any open spot"
     return f"{w['player_name']} → {w['slot']}" + (f" (benching {w['bench_name']})" if w.get("bench_name") else " (empty spot)")
 
 
 def _clash(a: dict, b: dict) -> str | None:
     """Why two watchers of the same lineup can't both happen, or None. A chain (one benches the player
-    the other moves elsewhere) is fine: whichever runs second finds the spot empty and uses it."""
+    the other moves elsewhere) is fine: whichever runs second finds the spot empty and uses it. "Any open
+    spot" watchers never clash over a spot: each run fits its player around the others (place_player).
+    A roster-if-starting pair (in if starting, BN if not) never clashes: the latest lineup news wins."""
+    if (a.get("auto") == "ris" and b.get("auto") == "ris" and a["player_id"] == b["player_id"]
+            and a["trigger"] != b["trigger"]):
+        return None
     if a["player_id"] == b["player_id"]:
         if a["slot"] == b["slot"] and (a.get("bench_id") or "") == (b.get("bench_id") or ""):
             return None  # the same change on two conditions: whichever comes first makes it
         return f"both move {a['player_name']}, to different places"
-    if a["slot"] != "BN" and a["slot"] == b["slot"] and (a.get("bench_id") or "") == (b.get("bench_id") or ""):
+    if a["slot"] not in ("BN", ANY_SLOT) and a["slot"] == b["slot"] and (a.get("bench_id") or "") == (b.get("bench_id") or ""):
         spot = f"{a['bench_name']}'s {a['slot']} spot" if a.get("bench_id") else f"the empty {a['slot']} spot"
         return f"both put a player into {spot}"
     return None
@@ -367,34 +379,37 @@ def for_lineup(league_id: str, date: str) -> list[dict]:
 def sync_auto(league_id: str, date: str, wanted: list[dict]) -> list[str]:
     """Keep the lineup's "roster if starting" watchers (auto: "ris") in line with the plan.
 
-    wanted: watcher bodies (as for add) for the players to move in if verified starting. A watching
+    wanted: watcher bodies (as for add): per player, into his spot if verified starting, and to BN if
+    verified not starting (one of each, by trigger). A watching
     auto watcher that is no longer wanted, or now has a different spot or benched player, is removed;
     missing ones are added after any watcher they clash with. One that already triggered, ran or ended
     is left alone, and that player gets no new one that day. Returns why some couldn't be added.
     """
-    want = {w["player_id"]: w for w in wanted}
+    key = lambda w: (w["player_id"], w["trigger"])  # noqa: E731
+    want = {key(w): w for w in wanted}
     with _lock:
         mine = [w for w in _load() if w["league_id"] == league_id and w["date"] == date and w.get("auto") == "ris"]
-        settled = {w["player_id"] for w in mine if w["state"] != "watching"}
+        settled = {key(w) for w in mine if w["state"] != "watching"}
         keep = set()
         for w in mine:
             if w["state"] != "watching":
                 continue
-            new = want.get(w["player_id"])
+            new = want.get(key(w))
             if new and new["slot"] == w["slot"] and (new.get("bench_id") or "") == (w.get("bench_id") or ""):
-                keep.add(w["player_id"])
-        stale = [w["id"] for w in mine if w["state"] == "watching" and w["player_id"] not in keep]
+                keep.add(key(w))
+        stale = [w["id"] for w in mine if w["state"] == "watching" and key(w) not in keep]
         if stale:
             _load()[:] = [w for w in _load() if w["id"] not in stale]
             _save()
     problems = []
-    for pid, w in want.items():
-        if pid in keep or pid in settled:
+    for k, w in want.items():
+        if k in keep or k in settled:
             continue
         try:
             add({**w, "auto": "ris"}, place="last")
         except ValueError as e:
-            problems.append(f"{w['player_name']}: no starting watcher ({e})")
+            what = "bench-if-not-starting" if w["slot"] == "BN" else "starting"
+            problems.append(f"{w['player_name']}: no {what} watcher ({e})")
     return problems
 
 
@@ -519,6 +534,15 @@ def _ab_page(league_id: str, http_status: int, html: str, error: str) -> None:
     playing = [p for p in form["players"]
                if p["slot"] not in INACTIVE_SLOTS and not p["locked"] and p.get("opponent")]
     if not playing:
+        # Yahoo's page alone isn't trusted to end the day (a read once showed nobody left to play at 13:05 ET):
+        # it's only done when ESPN agrees that every starter's game has started.
+        waiting = [p["name"] for p in form["players"] if p["slot"] not in INACTIVE_SLOTS and p.get("nba_team")
+                   and game_start(p["nba_team"], day)[1] == "pre"]
+        if waiting:
+            (DATA_DIR / "raw" / f"autobench_{league_id}.html").write_text(html, encoding="utf-8")
+            st["last"] = f"Yahoo shows no starter left to play, but ESPN has games to come ({', '.join(waiting)}); still checking"
+            _log(st, st["last"] + f" (page in data/raw/autobench_{league_id}.html)")
+            return
         st["done_date"] = day
         st["last"] = "all starters' games started"
         _log(st, f"done for {day}: no starter with a game still to start")
@@ -662,7 +686,7 @@ def page(watch_id: str, http_status: int, html: str, error: str = "") -> None:
                 w["last_status"] = status or "healthy"
                 if w["state"] == "watching" and status in TRIGGERS[w["trigger"]]:
                     w["state"] = "triggered"
-                    _log(w, f"Yahoo shows {w['trigger_name']} as {status}; moving {w['player_name']} to {w['slot']}")
+                    _log(w, f"Yahoo shows {w['trigger_name']} as {status}; moving {w['player_name']} to {_target(w)}")
         _save()
 
 
@@ -703,7 +727,7 @@ def _check_lineup(w: dict, lineups: dict | Exception) -> None:
     if starts == (w["trigger"] == "starts"):
         w["state"] = "triggered"
         _log(w, f"BasketballMonster's verified lineup: {describe(w)}; "
-                + (f"benching {w['player_name']}" if w["slot"] == "BN" else f"moving {w['player_name']} to {w['slot']}"))
+                + (f"benching {w['player_name']}" if w["slot"] == "BN" else f"moving {w['player_name']} to {_target(w)}"))
     # otherwise keep watching until the game starts: a verified lineup can still change (late scratch)
 
 
@@ -799,13 +823,17 @@ def poll() -> dict:
             w["state"] = "sending"
             w["sent_at"] = time.time()
             _log(w, "the extension is sending the change to Yahoo")
-            done = [o for o in group if o["state"] == "done" and o["slot"] != "BN"]
+            done = [o for o in group if o["state"] == "done" and o["slot"] != "BN" and o["player_id"] != w["player_id"]]
+            # Players still waiting for their own "any open spot" watcher: keep room for them, by priority.
+            waiting = [o["player_id"] for o in sorted(group, key=_priority) if o["slot"] == ANY_SLOT
+                       and o["state"] in ACTIVE and o["player_id"] != w["player_id"]]
             lineups.append({"league_id": w["league_id"], "team_id": w["team_id"], "date": w["date"], "watch": {
                 "player_id": w["player_id"], "slot": w["slot"], "bench_id": w.get("bench_id") or "",
                 # players higher-priority watchers put in: never moved by this one
                 "protected": [o["player_id"] for o in done if _priority(o) < _priority(w)],
                 # players lower-priority watchers put into this spot: this one may bench them
                 "may_bench": [o["player_id"] for o in done if _priority(o) > _priority(w) and o["slot"] == w["slot"]],
+                "reserve": list(dict.fromkeys(waiting)),
             }})
         ab_fetches, ab_lineups = _ab_poll(seen, may_send)
         _save()
