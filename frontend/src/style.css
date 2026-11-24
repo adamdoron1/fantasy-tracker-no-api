@@ -239,3 +239,11 @@ details.filters { padding: 10px 14px; margin-bottom: 12px; }
 details.filters > summary { cursor: pointer; list-style: revert; }
 details.filters[open] > summary { margin-bottom: 4px; }
 details.filters .controls { margin: 6px 0; }
+
+a.team-link { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+a.team-link:hover { color: var(--accent, inherit); text-decoration-style: solid; }
+details.team-pick { position: relative; }
+details.team-pick summary { cursor: pointer; }
+.team-pick-list { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 4px; min-width: 220px;
+  max-height: 320px; overflow-y: auto; padding: 8px; margin-top: 4px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15); }

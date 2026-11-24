@@ -52,7 +52,8 @@ export async function render(el, ctx) {
     minus ? [" ", h("span", { class: "error" }, `(${money(minus)})`)] : ""));
   const hasValues = data.teams.some((r) => r.value != null);
   const columns = [
-    { key: "Team" },
+    { key: "Team", title: "Click a team for its roster's prices",
+      render: (r) => h("a", { href: "#", class: "team-link", onclick: (e) => { e.preventDefault(); showTeam(r.Team); } }, r.Team) },
     { key: "Total", fmt: "dec1", cls: "num strong" },
     ...(hasValues ? [{ key: "value", label: "Roster $", cls: "num", render: (r) => worth(r.value, r.value_neg) }] : []),
     ...(hasValues && data.punts?.length ? [{ key: "punt_value", label: `Punt $ (${data.punts.join(", ")})`, cls: "num",
@@ -65,6 +66,37 @@ export async function render(el, ctx) {
       render: (r) => `${value(c, r[c])} (${r[`${c} pts`]})`,
     })),
   ];
+  // A team's price breakdown, opened by clicking its name: every rostered player's Actual $.
+  const breakdown = h("div");
+  async function showTeam(team) {
+    const res = await load(breakdown, () => get(`/api/league/${leagueId}/team-prices?team=${encodeURIComponent(team)}`));
+    if (!res) return;
+    const sum = (key, sign) => res.players.reduce((t, p) => t + (p[key] != null && Math.sign(p[key]) === sign ? p[key] : 0), 0);
+    const priceCol = (key, label, title, strong) => ({
+      key, label, title, cls: strong ? "num strong" : "num",
+      render: (p) => (p[key] == null ? "no stats" : money(p[key])),
+      style: (p) => (p[key] < 0 ? "color: var(--error)" : ""),
+    });
+    const punting = res.punts.length > 0;
+    const columns = [
+      { key: "name", label: "Player", player: true },
+      { key: "slot", label: "Spot" },
+      { key: "team", label: "NBA" },
+      { key: "status", label: "Status" },
+      priceCol("actual", "Actual $", "What he has been worth so far: season stats only, no projection or player weights", !punting),
+      ...(punting ? [priceCol("punt", `Punt $ (${res.punts.join(", ")})`, "Actual $ under your punt", true)] : []),
+    ];
+    const total = (key) => h("span", { class: "nowrap" }, money(sum(key, 1)),
+      sum(key, -1) ? [" ", h("span", { class: "error" }, `(${money(sum(key, -1))})`)] : "");
+    breakdown.replaceChildren(h("div", { class: "card" },
+      h("div", { class: "view-head" }, h("h3", {}, `${res.team}: roster prices`),
+        h("button", { class: "secondary", onclick: () => breakdown.replaceChildren() }, "Close")),
+      table([...res.players].sort((a, b) => (b.actual ?? -1e9) - (a.actual ?? -1e9)), columns, {
+        footer: { name: "Total (negatives in brackets)", actual: total("actual"),
+          ...(punting ? { punt: total("punt") } : {}) },
+      })));
+    breakdown.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   const toggle = h("div", { class: "segmented" },
     [["totals", "Totals"], ["per_game", "Per game"]].map(([m, label]) =>
       h("button", { class: m === mode ? "active" : "", onclick: () => { setMode(m); render(el, ctx); } }, label)));
@@ -80,6 +112,7 @@ export async function render(el, ctx) {
       + (hasValues ? " Roster $: the roster's Set lineups prices summed (positive), with the negative ones in brackets"
         + (data.punts?.length ? "; Punt $ is your team under your punt." : ".") : "")),
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
+    breakdown,
     h("h3", {}, "By category"),
     h("p", { class: "muted small" }, "Each column runs from the lowest team (bottom) to the highest (top). Hover a team to pick it out."),
     categoryChart(data.teams, cats.map((c) => [c, perGame && !PCT.has(c) ? `${c}/G` : c]), {

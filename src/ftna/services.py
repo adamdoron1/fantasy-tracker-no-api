@@ -149,6 +149,28 @@ def roster_values(league_id: str) -> dict[str, dict]:
     return out
 
 
+def team_prices(league_id: str, team: str) -> dict:
+    """One team's roster priced, for the Standings tab's breakdown: Actual $ per player (the Set lineups
+    scale, extended below $1), and for my team Punt $ (Actual $ under my saved punt)."""
+    data = _load_league(league_id) or {}
+    teams = data.get("teams", {})
+    tid, t = next(((i, x) for i, x in teams.items() if x.get("name") == team), (None, None))
+    if t is None:
+        raise KeyError(f"No team {team}")
+    nteams = len(teams) or 12
+    mine = tid == data.get("my_team_id")
+    punts = [c for c in store.load_punts().get(league_id, []) if c in PUNTABLE] if mine else []
+    actual = cached_lineup_prices(nteams, [], actual=True)
+    punt = cached_lineup_prices(nteams, punts, actual=True) if punts else {}
+    players = []
+    for p in t.get("roster", []):
+        key = _normalize_name(p["name"])
+        players.append({"name": p["name"], "slot": p.get("selected_position", ""), "team": p.get("editorial_team_abbr", ""),
+                        "status": p.get("status", ""), "actual": actual.get(key),
+                        **({"punt": punt.get(key)} if punts else {})})
+    return {"team": team, "mine": mine, "punts": punts, "players": players}
+
+
 def standings_history(league_id: str) -> dict:
     """Every saved daily standings snapshot, as numbers, for the Trends tab."""
     league = store.load_league(league_id) or {}
@@ -829,14 +851,16 @@ def _teams_playing(date: str) -> set[str]:
 PUNTABLE = ["p/g", "3/g", "r/g", "a/g", "s/g", "b/g", "to/g", "fg%", "ft%"]
 
 
-def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int | None = None) -> dict[str, float]:
+def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int | None = None,
+                  actual: bool = False) -> dict[str, float]:
     """The Pricing tab's prices (its defaults: no minimum games, $200, overweight 0, player weights on),
-    by normalized name; with punts, priced under that punt.
+    by normalized name; with punts, priced under that punt. With ``actual``, Actual $ instead: season
+    stats only (no projection or player weights), as Set lineups shows.
 
     The Pricing tab puts everyone past the top 120 at $1 or $0; here they stay on the same line as
     the top 120 (price linear in total z), so they go under $1 and negative.
     """
-    frame = stats_source.pricing_frame(min_games, None, True)
+    frame = stats_source.pricing_frame(min_games, 0, False) if actual else stats_source.pricing_frame(min_games, None, True)
     prices = shared.pricing_manager.calculate_prices(
         frame, nteams=nteams, budget=200, use_iterative=True, punt_categories=punts or None, max_overweight=0.0,
         n_sample=nteams * ROSTER_SIZE)
@@ -846,11 +870,11 @@ def lineup_prices(nteams: int, punts: list[str] | None = None, min_games: int | 
 _lineup_price_cache: dict[tuple, dict[str, float]] = {}
 
 
-def cached_lineup_prices(nteams: int, punts: list[str]) -> dict[str, float]:
+def cached_lineup_prices(nteams: int, punts: list[str], actual: bool = False) -> dict[str, float]:
     """lineup_prices, kept until the stats change (clear_caches)."""
-    key = (nteams, tuple(sorted(punts)))
+    key = (nteams, tuple(sorted(punts)), actual)
     if key not in _lineup_price_cache:
-        _lineup_price_cache[key] = lineup_prices(nteams, punts)
+        _lineup_price_cache[key] = lineup_prices(nteams, punts, actual=actual)
     return _lineup_price_cache[key]
 
 
@@ -897,7 +921,7 @@ def balance_plans(date: str | None) -> dict:
     saved_punts = store.load_punts()
     def prices_for(nteams: int, punts: list[str]) -> dict[str, float]:
         try:
-            return cached_lineup_prices(nteams, punts)
+            return cached_lineup_prices(nteams, punts, actual=True)  # Set lineups shows Actual $
         except Exception:  # no stats yet: the plan still works without prices
             return {}
 

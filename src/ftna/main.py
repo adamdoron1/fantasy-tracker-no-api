@@ -251,6 +251,12 @@ def get_standings_history(league_id: str):
     return services.standings_history(league_id)
 
 
+@app.get("/api/league/{league_id}/team-prices")
+def get_team_prices(league_id: str, team: str):
+    """One team's roster with each player's Actual $ / Blend $ (Standings tab: click a team)."""
+    return services.team_prices(league_id, team)
+
+
 @app.get("/api/league/{league_id}/standings")
 def get_standings(league_id: str, per_game: bool = False):
     return services.standings(league_id, per_game)

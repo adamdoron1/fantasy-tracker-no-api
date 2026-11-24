@@ -63,6 +63,11 @@ export async function render(el, { leagueId }) {
   const num = (input) => Math.max(0, Number(input.value) || 0);
   // Every filter re-runs the prices when changed and is remembered (localStorage) for the next visit.
   const remember = (key, read) => () => { setPref(key, read()); run(); };
+  // Min games is back to 0 once on every browser (it used to start at a higher value); changes are remembered after that.
+  if (getPref("ftna.pricingMinGamesReset", "") !== "1") {
+    setPref("ftna.pricingMinGames", 0);
+    setPref("ftna.pricingMinGamesReset", "1");
+  }
   const minGames = h("input", { type: "number", min: 0, value: num({ value: getPref("ftna.pricingMinGames", 0) }), class: "narrow",
     onchange: remember("ftna.pricingMinGames", () => num(minGames)) });
   const minMinutes = h("input", { type: "number", min: 0, value: num({ value: getPref("ftna.pricingMinMinutes", 0) }), class: "narrow",
@@ -87,6 +92,27 @@ export async function render(el, { leagueId }) {
     onchange: remember("ftna.pricingOverweight", () => num(overweight)) });
   const perPlayer = h("input", { type: "checkbox", checked: getPref("ftna.pricingPlayerWeights", "1") === "1",
     onchange: remember("ftna.pricingPlayerWeights", () => (perPlayer.checked ? "1" : "0")) });
+  // Only players of the fantasy teams picked (none picked = everyone), remembered per league.
+  const FREE = "Free agent";
+  const teamsKey = `ftna.pricingTeams.${leagueId}`;
+  const pickedTeams = new Set(getPref(teamsKey, "").split("\n").filter(Boolean));
+  const teamsLabel = h("span");
+  const teamsList = h("div", { class: "team-pick-list" });
+  const teamsPick = h("details", { class: "team-pick" }, h("summary", {}, "Teams: ", teamsLabel), teamsList);
+  function drawTeams(owners) {
+    teamsLabel.textContent = pickedTeams.size ? [...pickedTeams].join(", ") : "all";
+    teamsList.replaceChildren(
+      h("button", { class: "link", onclick: () => { pickedTeams.clear(); setPref(teamsKey, ""); drawTeams(owners); describe(); draw(); } },
+        "Show all"),
+      ...owners.map((o) => h("label", { class: "inline" },
+        h("input", { type: "checkbox", checked: pickedTeams.has(o), onchange: (e) => {
+          if (e.target.checked) pickedTeams.add(o); else pickedTeams.delete(o);
+          setPref(teamsKey, [...pickedTeams].join("\n"));
+          teamsLabel.textContent = pickedTeams.size ? [...pickedTeams].join(", ") : "all";
+          describe();
+          draw();
+        } }), o)));
+  }
   const summary = h("span", { class: "muted small" });
   const search = h("input", { type: "search", placeholder: "Search player", oninput: () => draw() });
   const out = h("div");
@@ -112,7 +138,8 @@ export async function render(el, { leagueId }) {
     const games = first ? `Stats from games ${first} to ${last}${num(minMinutes) ? ` with ${num(minMinutes)}+ minutes` : ""}. ` : "No games in this span. ";
     out.replaceChildren(
       h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, games + note)),
-      table(res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))), [
+      table(res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))
+        && (!pickedTeams.size || pickedTeams.has(p.Owner || FREE))), [
         { key: "Rank", label: "#", fmt: "int", cls: "num" },
         { key: "Name", label: "Player", player: true },
         { key: "Owner" },
@@ -154,6 +181,7 @@ export async function render(el, { leagueId }) {
     if (punts.size) parts.push(`punt ${[...punts].join(", ")}`);
     if (perPlayer.checked) parts.push("projection + player weights");
     if (freeOnly.checked) parts.push("free agents only");
+    if (pickedTeams.size) parts.push(`teams: ${[...pickedTeams].join(", ")}`);
     summary.textContent = parts.join(" · ");
   }
 
@@ -178,6 +206,8 @@ export async function render(el, { leagueId }) {
     const key = perPlayer.checked ? "Price" : "Season_Price";
     [...data.players].sort((a, b) => (b[key] ?? -1e9) - (a[key] ?? -1e9)).forEach((p, i) => { p.Rank = i + 1; });
     res = data;
+    const owners = [...new Set(data.players.map((p) => p.Owner).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    drawTeams([...owners, FREE]);
     blended = perPlayer.checked;
     punted = sent;
     draw();
@@ -214,6 +244,7 @@ export async function render(el, { leagueId }) {
           + "Projection = games box) and the Player weights tab. Unticked: the stats only (Actual $)." },
         perPlayer, "Use player weights and projection"),
       h("label", { class: "inline" }, freeOnly, "Free agents only"),
+      teamsPick,
     ),
   );
 
