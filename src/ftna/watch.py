@@ -534,18 +534,12 @@ def _ab_page(league_id: str, http_status: int, html: str, error: str) -> None:
     playing = [p for p in form["players"]
                if p["slot"] not in INACTIVE_SLOTS and not p["locked"] and p.get("opponent")]
     if not playing:
-        # Yahoo's page alone isn't trusted to end the day (a read once showed nobody left to play at 13:05 ET):
-        # it's only done when ESPN agrees that every starter's game has started.
-        waiting = [p["name"] for p in form["players"] if p["slot"] not in INACTIVE_SLOTS and p.get("nba_team")
-                   and game_start(p["nba_team"], day)[1] == "pre"]
-        if waiting:
-            (DATA_DIR / "raw" / f"autobench_{league_id}.html").write_text(html, encoding="utf-8")
-            st["last"] = f"Yahoo shows no starter left to play, but ESPN has games to come ({', '.join(waiting)}); still checking"
-            _log(st, st["last"] + f" (page in data/raw/autobench_{league_id}.html)")
-            return
-        st["done_date"] = day
-        st["last"] = "all starters' games started"
-        _log(st, f"done for {day}: no starter with a game still to start")
+        # Never end the day here: the lineup can still change (Set lineups, a watcher, by hand) and put a player
+        # with a game in later. Checks go on until the day's last game starts (_ab_window).
+        st["last"] = "no starter with a game still to start right now; checking until the last tip-off"
+        if st.get("idle_day") != day:
+            st["idle_day"] = day
+            _log(st, f"{day}: no starter with a game still to start right now; checks go on in case the lineup changes")
         return
     names = {p["player_id"]: p["name"] for p in form["players"]}
     out_now = bench_out_moves(form)
@@ -587,7 +581,7 @@ def _ab_tick() -> None:
         return
     for lg in store.list_leagues():
         st = _ab_league(lg["league_id"])
-        if (lg["league_id"] not in ab["excluded"] and st["state"] == "idle" and st.get("done_date") != _today()
+        if (lg["league_id"] not in ab["excluded"] and st["state"] == "idle"
                 and time.time() >= st.get("next_check", 0)):
             st["next_check"] = time.time() + 60 * float(ab["every_min"])
             st["fetch_due"] = True

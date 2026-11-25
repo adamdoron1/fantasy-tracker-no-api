@@ -57,8 +57,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
-  A league's day ends only when the page shows no unlocked starter with a game *and* ESPN has no starter's game
-  still "pre" (otherwise the page is saved to `data/raw/autobench_<league>.html` and checks go on).
+  Checks never end a league's day early (a lineup set later can put a player with a game in): they run from
+  `AB_HOURS_BEFORE` before the first game until the day's last game starts (`_ab_window`).
 - Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,
   `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
   "Fill days from Yahoo" (Trends tab) rebuilds missing days from Yahoo's standings chart (`viewstandingschart`:
