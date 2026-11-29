@@ -12,6 +12,10 @@ Auto-bench (one switch for every league) reads my team page in each league every
 game days and sends a starter to the bench when Yahoo changes him to Out (from healthy or
 questionable at the previous check) before his game starts. A player already Out when first seen is left alone.
 
+A watcher can have more conditions ("also": [{trigger_name, trigger_team, trigger}]): it acts only once
+the latest check of every one of them holds ("if X is out and Y is out, move A in"). The watcher's own
+trigger fields are its first condition, so one without "also" works as before.
+
 Watchers are saved in data/watchers.json (auto-bench in data/autobench.json), so they survive a backend restart; checks only run
 while the backend runs, and the change only goes through while Chrome (with the extension) is open.
 """
@@ -49,6 +53,8 @@ _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 FETCH_RETRY_S = 90  # ask the extension again if a page it was given hasn't come back by then
 ACTIVE = ("watching", "triggered", "sending")
 TICK_S = 20
+MAX_CONDITIONS = 5
+CONDITION_KEYS = ("trigger_name", "trigger_team", "trigger")
 
 _lock = threading.Lock()
 _watchers: list[dict] | None = None
@@ -162,8 +168,39 @@ def lineup_status(name: str, team: str, lineups: dict[str, dict]) -> tuple[bool 
     return (starts if t["verified"] else None), text
 
 
+def conditions(w: dict) -> list[dict]:
+    """The watcher's conditions, all of which must hold: its own trigger fields, then "also"."""
+    return [w, *(w.get("also") or [])]
+
+
+def _fetch_id(w: dict, i: int) -> str:
+    """The id a condition's Yahoo page is downloaded under: the watcher's id, "+<i>" for the extra ones."""
+    return w["id"] if i == 0 else f"{w['id']}+{i}"
+
+
+def _describe_one(c: dict) -> str:
+    return f"{c['trigger_name']} {LINEUP_TRIGGERS.get(c['trigger']) or 'is ruled out'}"
+
+
 def describe(w: dict) -> str:
-    return f"{w['trigger_name']} {LINEUP_TRIGGERS.get(w['trigger']) or 'is ruled out'}"
+    return " and ".join(_describe_one(c) for c in conditions(w))
+
+
+def _fire_if_all_met(w: dict, news: str) -> None:
+    """``news``: what the check that just ran found. The watcher triggers once every condition holds."""
+    conds = conditions(w)
+    move = f"benching {w['player_name']}" if w["slot"] == "BN" else f"moving {w['player_name']} to {_target(w)}"
+    if len(conds) == 1:
+        if w.get("met"):
+            w["state"] = "triggered"
+            _log(w, f"{news}; {move}")
+        return
+    if all(c.get("met") for c in conds):
+        w["state"] = "triggered"
+        _log(w, f"{news}; all {len(conds)} conditions hold, {move}")
+    elif news:
+        waiting = [_describe_one(c) for c in conds if not c.get("met")]
+        _log(w, f"{news}; still waiting for: {' and '.join(waiting)}")
 
 
 def game_start(nba_team: str, date: str) -> tuple[datetime | None, str]:
@@ -267,13 +304,25 @@ def check(w: dict) -> dict:
     """What adding the watcher would mean: {errors (it can't work), warnings, conflicts (other
     watchers it clashes with: [{id, text}]), deadline}. Shown before it's added."""
     errors, warnings = [], []
-    if w["trigger"] not in TRIGGERS and w["trigger"] not in LINEUP_TRIGGERS:
-        errors.append(f"Unknown condition {w['trigger']!r}")
-    if w.get("trigger_team") not in yp.NBA_TEAM_IDS:
-        errors.append(f"Pick {w['trigger_name']}'s NBA team")
-    if (w["trigger"] in TRIGGERS and w.get("trigger_name", "").strip().lower() == w["player_name"].strip().lower()
-            and w["slot"] != "BN"):
-        warnings.append(f"The watched player is {w['player_name']} himself: if he's out, moving him in won't help")
+    conds = conditions(w)
+    if len(conds) > MAX_CONDITIONS:
+        errors.append(f"At most {MAX_CONDITIONS} conditions")
+    seen = set()
+    for c in conds:
+        if not c.get("trigger_name", "").strip():
+            errors.append("Name the player of every condition")
+            continue
+        if c["trigger"] not in TRIGGERS and c["trigger"] not in LINEUP_TRIGGERS:
+            errors.append(f"Unknown condition {c['trigger']!r}")
+        if c.get("trigger_team") not in yp.NBA_TEAM_IDS:
+            errors.append(f"Pick {c['trigger_name']}'s NBA team")
+        if (c["trigger"] in TRIGGERS and c["trigger_name"].strip().lower() == w["player_name"].strip().lower()
+                and w["slot"] != "BN"):
+            warnings.append(f"The watched player is {w['player_name']} himself: if he's out, moving him in won't help")
+        key = (c["trigger_name"].strip().lower(), c["trigger"])
+        if key in seen:
+            warnings.append(f"\"{_describe_one(c)}\" is there twice")
+        seen.add(key)
     start, state = game_start(w["nba_team"], w["date"])
     deadline = start
     if start is None:
@@ -294,16 +343,22 @@ def check(w: dict) -> dict:
                 warnings.append(f"{w['bench_name']}'s game ({_hm(b_start)}) starts before {w['player_name']}'s "
                                 f"({_hm(start)}); once it starts he's locked in {w['slot']}, so this watcher "
                                 f"can only act until {_hm(b_start)}")
-    if w["trigger"] in LINEUP_TRIGGERS and deadline is not None:
-        t_start, _ = game_start(w["trigger_team"], w["date"])
+    # Why the watcher stops when it does, for the messages below.
+    until = (f"{_hm(deadline)}, when {w['bench_name']}'s game starts and locks him in {w['slot']}"
+             if deadline is not None and deadline != start else f"{_hm(deadline)}, when {w['player_name']}'s game starts"
+             if deadline is not None else "")
+    for c in conds:
+        if c.get("trigger") not in LINEUP_TRIGGERS or deadline is None or c.get("trigger_team") not in yp.NBA_TEAM_IDS:
+            continue
+        t_start, _ = game_start(c["trigger_team"], w["date"])
         if t_start is None:
-            errors.append(f"{w['trigger_team']} has no game on {w['date']}")
+            errors.append(f"{c['trigger_team']} has no game on {w['date']}")
         elif t_start - VERIFY_BEFORE >= deadline:
-            errors.append(f"{w['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
-                          f"({_hm(t_start)}), too late: this watcher can only act until {_hm(deadline)}")
+            errors.append(f"{c['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
+                          f"({_hm(t_start)}), too late: this watcher can only act until {until}")
         elif t_start - VERIFY_BEFORE > deadline - timedelta(minutes=10):
-            warnings.append(f"{w['trigger_team']}'s lineup is usually confirmed around {_hm(t_start - VERIFY_BEFORE)}, "
-                            f"close to {_hm(deadline)} when this watcher stops: it may be too late")
+            warnings.append(f"{c['trigger_team']}'s lineup is usually confirmed around {_hm(t_start - VERIFY_BEFORE)}, "
+                            f"close to {until}: it may be too late")
     with _lock:
         conflicts = [{"id": o["id"], "text": f"{describe(o)} → {_move_text(o)}: {why}"
                       + (" (already done)" if o["state"] == "done" else "")}
@@ -314,8 +369,12 @@ def check(w: dict) -> dict:
 
 def add(w: dict, place: str | None = None) -> dict:
     """w: league_id, team_id, date, player_id, player_name, nba_team, player_status, slot, bench_id,
-    bench_name, bench_team, bench_locked, trigger_name, trigger_team, trigger, every_min.
+    bench_name, bench_team, bench_locked, trigger_name, trigger_team, trigger, every_min, and optionally
+    also (more conditions: [{trigger_name, trigger_team, trigger}]).
     place: where it goes among the watchers it clashes with: "first" (it wins) or "last"."""
+    w = {**w, "also": [{k: c[k] for k in CONDITION_KEYS} for c in w.get("also") or []]}
+    if not w["also"]:
+        del w["also"]
     result = check(w)
     if result["errors"]:
         raise ValueError("; ".join(result["errors"]))
@@ -661,29 +720,34 @@ def page(watch_id: str, http_status: int, html: str, error: str = "") -> None:
             _ab_page(watch_id[3:], http_status, html, error)
             _ab_save()
             return
-        w = next((x for x in _load() if x["id"] == watch_id), None)
-        if w is None:
+        base, _, index = watch_id.partition("+")
+        w = next((x for x in _load() if x["id"] == base), None)
+        conds = conditions(w) if w else []
+        i = int(index) if index.isdigit() else 0
+        if i >= len(conds):
             return
-        w["fetch_sent"] = 0
-        w["fetch_due"] = False
+        c = conds[i]
+        c["fetch_sent"] = 0
+        c["fetch_due"] = False
         w["checked"] = _now()
         if http_status != 200 or not html:
             _log(w, f"Yahoo check failed: {error or f'HTTP {http_status}'}; trying again")
         elif yp.is_signed_out(html):
-            w["last_status"] = "Yahoo logged out"
+            c["last_status"] = "Yahoo logged out"
             _log(w, "Yahoo sent the page logged out: log in to Yahoo in the extension's Chrome profile")
         else:
             (DATA_DIR / "raw" / f"watch_{watch_id}.html").write_text(html, encoding="utf-8")
-            status = yahoo_status(html, w["trigger_name"])
+            status = yahoo_status(html, c["trigger_name"])
             if status is None:
-                w["last_status"] = "not found on Yahoo"
-                _log(w, f"{w['trigger_name']} isn't among {w['trigger_team']}'s players on Yahoo "
+                c["last_status"] = "not found on Yahoo"
+                c["met"] = False
+                _log(w, f"{c['trigger_name']} isn't among {c['trigger_team']}'s players on Yahoo "
                         f"(see data/raw/watch_{watch_id}.html)")
             else:
-                w["last_status"] = status or "healthy"
-                if w["state"] == "watching" and status in TRIGGERS[w["trigger"]]:
-                    w["state"] = "triggered"
-                    _log(w, f"Yahoo shows {w['trigger_name']} as {status}; moving {w['player_name']} to {_target(w)}")
+                c["last_status"] = status or "healthy"
+                was, c["met"] = c.get("met"), status in TRIGGERS[c["trigger"]]
+                if w["state"] == "watching" and (c["met"] or was):
+                    _fire_if_all_met(w, f"Yahoo shows {c['trigger_name']} as {status or 'healthy'}")
         _save()
 
 
@@ -703,29 +767,37 @@ def _follow_run(w: dict) -> None:
     result = _run_outcome(w, w["league_id"])
     if result == "retry":
         w["state"] = "triggered"
+    elif result is not None and result["state"] == "no_spot":
+        # Nothing was sent: watch again, and once its conditions hold at a later check, try again.
+        w["state"] = "watching"
+        w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
+        _log(w, f"{result['message']}; watching again until {_hm(_deadline(w))} in case a spot opens")
     elif result is not None:
         w["state"] = "done" if result["state"] == "changed" else "failed"
         _log(w, result["message"])
 
 
 def _check_lineup(w: dict, lineups: dict | Exception) -> None:
-    """A starting-lineup watcher's check, on the BasketballMonster page read for this tick."""
+    """The watcher's starting-lineup conditions, checked on the BasketballMonster page read for this tick."""
     w["checked"] = _now()
-    if w["date"] != _today():  # the page only has today's games
-        w["last_status"] = f"waiting for {w['date']}"
-        return
-    if isinstance(lineups, Exception):
-        _log(w, f"BasketballMonster check failed: {lineups}; trying again")
-        return
-    starts, text = lineup_status(w["trigger_name"], w["trigger_team"], lineups)
-    w["last_status"] = text
-    if starts is None:
-        return
-    if starts == (w["trigger"] == "starts"):
-        w["state"] = "triggered"
-        _log(w, f"BasketballMonster's verified lineup: {describe(w)}; "
-                + (f"benching {w['player_name']}" if w["slot"] == "BN" else f"moving {w['player_name']} to {_target(w)}"))
-    # otherwise keep watching until the game starts: a verified lineup can still change (late scratch)
+    for c in conditions(w):
+        if c["trigger"] not in LINEUP_TRIGGERS:
+            continue
+        if w["date"] != _today():  # the page only has today's games
+            c["last_status"] = f"waiting for {w['date']}"
+            continue
+        if isinstance(lineups, Exception):
+            _log(w, f"BasketballMonster check failed: {lineups}; trying again")
+            return
+        starts, text = lineup_status(c["trigger_name"], c["trigger_team"], lineups)
+        c["last_status"] = text
+        if starts is None:  # projected only: what's known stays
+            continue
+        # A verified lineup that doesn't match keeps it watching until the game starts: it can still change (late scratch).
+        was, c["met"] = c.get("met"), starts == (c["trigger"] == "starts")
+        if w["state"] == "watching" and (c["met"] or was):
+            _fire_if_all_met(w, f"BasketballMonster's verified lineup: {c['trigger_name']} "
+                                + ("is starting" if starts else "isn't starting"))
 
 
 def _deadline_reason(w: dict) -> str:
@@ -735,10 +807,10 @@ def _deadline_reason(w: dict) -> str:
 
 
 def _tick() -> None:
-    due = lambda w: (w["state"] == "watching" and w["trigger"] in LINEUP_TRIGGERS  # noqa: E731
-                     and time.time() >= w.get("next_check", 0))
+    due = lambda w: w["state"] == "watching" and time.time() >= w.get("next_check", 0)  # noqa: E731
+    reads_bbm = lambda w: any(c["trigger"] in LINEUP_TRIGGERS for c in conditions(w))  # noqa: E731
     lineups: dict | Exception = {}
-    if any(due(w) for w in watchers()):  # download outside the lock: other requests wait on it
+    if any(due(w) and reads_bbm(w) for w in watchers()):  # download outside the lock: other requests wait on it
         try:
             lineups = bbm_lineups()
         except Exception as e:
@@ -753,11 +825,11 @@ def _tick() -> None:
                     changed = True
                 elif due(w):
                     w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
-                    _check_lineup(w, lineups)
-                    changed = True
-                elif w["state"] == "watching" and time.time() >= w.get("next_check", 0):
-                    w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
-                    w["fetch_due"] = True
+                    for c in conditions(w):
+                        if c["trigger"] not in LINEUP_TRIGGERS:
+                            c["fetch_due"] = True  # the extension downloads it at its next poll
+                    if reads_bbm(w):
+                        _check_lineup(w, lineups)
                     changed = True
                 elif w["state"] == "sending":
                     _follow_run(w)
@@ -798,10 +870,12 @@ def poll() -> dict:
                 t["sent"] = time.time()
                 fetches.append({"id": test_id, "url": yp.team_players_url(t["league_id"], t["team"])})
         for w in _load():
-            if (w["state"] == "watching" and w.get("fetch_due")
-                    and time.time() - w.get("fetch_sent", 0) > FETCH_RETRY_S):
-                w["fetch_sent"] = time.time()
-                fetches.append({"id": w["id"], "url": yp.team_players_url(w["league_id"], w["trigger_team"])})
+            if w["state"] != "watching":
+                continue
+            for i, c in enumerate(conditions(w)):
+                if c.get("fetch_due") and time.time() - c.get("fetch_sent", 0) > FETCH_RETRY_S:
+                    c["fetch_sent"] = time.time()
+                    fetches.append({"id": _fetch_id(w, i), "url": yp.team_players_url(w["league_id"], c["trigger_team"])})
         due = sorted((w for w in _load() if w["state"] == "triggered"), key=_priority)
         may_send = crawl.status.state != "running"
         # One run per league: its highest-priority triggered watcher, then auto-bench in the others.

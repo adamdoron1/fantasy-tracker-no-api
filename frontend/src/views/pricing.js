@@ -47,6 +47,44 @@ const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCa
 
 const signed = (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
 
+// Assists per turnover: shown and filterable, never part of the price. No turnovers counts as 0 (with or without
+// assists; those are a few games' bench players), so sorting by it isn't topped by infinities.
+const ato = (r) => (r["to/g"] > 0 ? r["a/g"] / r["to/g"] : 0);
+const fmtAto = (v) => v.toFixed(2);
+
+// What the "Show only players with" rows can test: every category's stat and its z, A/TO, and a few more columns.
+const FILTER_FIELDS = [
+  ...PUNTABLE.map((c) => [c, c]),
+  ...PUNTABLE.map((c) => [`z_${c}`, `${c} z`]),
+  ["ato", "a/to"],
+  ["Season_Price", "Actual $"], ["Price", "Blend $"], ["Mean_Z", "Mean z"], ["g", "games"], ["mpg", "minutes"],
+];
+const fieldLabel = (f) => FILTER_FIELDS.find(([k]) => k === f)?.[1] ?? f;
+// A filter's number as typed; for FG% / FT% stats 45 means .450, like the table shows.
+function filterValue(f) {
+  const v = Number(f.value);
+  if (f.value === "" || f.value == null || !Number.isFinite(v)) return null;
+  return (f.field === "fg%" || f.field === "ft%") && Math.abs(v) > 1 ? v / 100 : v;
+}
+function passes(row, filters) {
+  return filters.every((f) => {
+    const v = filterValue(f);
+    if (v === null) return true; // not filled in yet
+    const x = f.field === "ato" ? ato(row) : row[f.field];
+    if (x === null || x === undefined) return false;
+    return f.op === "below" ? x <= v : x >= v;
+  });
+}
+
+function getFilters() {
+  try {
+    const list = JSON.parse(localStorage.getItem("ftna.pricingCatFilters") || "[]");
+    return Array.isArray(list) ? list.filter((f) => FILTER_FIELDS.some(([k]) => k === f.field)) : [];
+  } catch {
+    return [];
+  }
+}
+
 // The nine category columns in the chosen view. Cells are always coloured by the category's z-score;
 // punted categories stay uncoloured since they don't count toward the price.
 function categoryColumns(view, punted) {
@@ -55,7 +93,8 @@ function categoryColumns(view, punted) {
     if (view === "z") return { key: `z_${c}`, label: `${c} z`, fmt: "dec2", cls: "num", style };
     if (view === "dollars") return { key: `d_${c}`, label: `${c} $`, fmt: signed, cls: "num", style };
     return { key: c, fmt: c.includes("%") ? "pct" : "dec1", cls: "num", style };
-  });
+  }).concat([{ key: "ato", label: "a/to", cls: "num", fmt: fmtAto,
+    title: "Assists per turnover (not a category: it doesn't count toward the price)" }]);
 }
 
 export async function render(el, { leagueId }) {
@@ -113,6 +152,31 @@ export async function render(el, { leagueId }) {
           draw();
         } }), o)));
   }
+  // "Show only players with": rows of [field] [at least / at most] [value], all must hold; remembered.
+  const filters = getFilters();
+  const filterRows = h("span", { class: "inline" });
+  const saveFilters = () => { setPref("ftna.pricingCatFilters", JSON.stringify(filters)); describe(); draw(); };
+  function drawFilters() {
+    filterRows.replaceChildren(...filters.map((f, i) => {
+      const field = h("select", { onchange: () => { f.field = field.value; saveFilters(); } },
+        FILTER_FIELDS.map(([k, label]) => h("option", { value: k }, label)));
+      field.value = f.field;
+      const op = h("select", { onchange: () => { f.op = op.value; saveFilters(); } },
+        h("option", { value: "above" }, "≥"), h("option", { value: "below" }, "≤"));
+      op.value = f.op;
+      const value = h("input", { type: "number", step: "any", class: "narrow", value: f.value ?? "",
+        title: "For FG% / FT% type .45 or 45", oninput: () => { f.value = value.value; saveFilters(); } });
+      const remove = h("button", { class: "link", title: "Remove this filter",
+        onclick: () => { filters.splice(i, 1); drawFilters(); saveFilters(); } }, "×");
+      return h("span", { class: "inline filter-row" }, field, op, value, remove);
+    }));
+  }
+  drawFilters();
+  const addFilter = h("button", { onclick: () => {
+    filters.push({ field: "p/g", op: "above", value: "" });
+    drawFilters();
+    saveFilters();
+  } }, "+ filter");
   const summary = h("span", { class: "muted small" });
   const search = h("input", { type: "search", placeholder: "Search player", oninput: () => draw() });
   const out = h("div");
@@ -136,10 +200,13 @@ export async function render(el, { leagueId }) {
         : "Per-game stats.";
     const [first, last] = res.span_dates || [];
     const games = first ? `Stats from games ${first} to ${last}${num(minMinutes) ? ` with ${num(minMinutes)}+ minutes` : ""}. ` : "No games in this span. ";
+    const shown = res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))
+      && (!pickedTeams.size || pickedTeams.has(p.Owner || FREE)) && passes(p, filters));
+    const active = filters.filter((f) => filterValue(f) !== null).length;
     out.replaceChildren(
-      h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, games + note)),
-      table(res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))
-        && (!pickedTeams.size || pickedTeams.has(p.Owner || FREE))), [
+      h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, games + note
+        + (active ? ` ${shown.length} of ${res.players.length} players pass the filters.` : ""))),
+      table(shown, [
         { key: "Rank", label: "#", fmt: "int", cls: "num" },
         { key: "Name", label: "Player", player: true },
         { key: "Owner" },
@@ -182,6 +249,9 @@ export async function render(el, { leagueId }) {
     if (perPlayer.checked) parts.push("projection + player weights");
     if (freeOnly.checked) parts.push("free agents only");
     if (pickedTeams.size) parts.push(`teams: ${[...pickedTeams].join(", ")}`);
+    for (const f of filters) {
+      if (filterValue(f) !== null) parts.push(`${fieldLabel(f.field)} ${f.op === "below" ? "≤" : "≥"} ${f.value}`);
+    }
     summary.textContent = parts.join(" · ");
   }
 
@@ -202,6 +272,7 @@ export async function render(el, { leagueId }) {
       }),
     );
     if (!data) return;
+    data.players.forEach((p) => { p.ato = ato(p); });
     // Rank by price among the players shown, so it stays put when another column is sorted.
     const key = perPlayer.checked ? "Price" : "Season_Price";
     [...data.players].sort((a, b) => (b[key] ?? -1e9) - (a[key] ?? -1e9)).forEach((p, i) => { p.Rank = i + 1; });
@@ -246,6 +317,10 @@ export async function render(el, { leagueId }) {
       h("label", { class: "inline" }, freeOnly, "Free agents only"),
       teamsPick,
     ),
+    h("div", { class: "controls" },
+      h("span", { class: "muted", title: "Only players for whom every row holds. They only hide players: "
+        + "the prices are still calculated over everyone, and a/to never counts toward a price." }, "Show only players with:"),
+      filterRows, addFilter),
   );
 
   el.replaceChildren(

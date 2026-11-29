@@ -4,6 +4,7 @@
 import { get } from "../api.js";
 import { h, load } from "../dom.js";
 import { table } from "../table.js";
+import { zStyle } from "./shared.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const HUES = 8; // the validated categorical slots (--team-1..8); slots 9-16 reuse them dashed
@@ -13,6 +14,13 @@ const MIN_DAYS = 3; // the narrowest zoom
 const M = { top: 16, right: 132, bottom: 30, left: 52 };
 const RANGES = [["all", "Since opening night"], ["30", "Last 30 days"], ["14", "Last 14 days"]];
 const PICKS_KEY = "ftna.trendPicks";
+const LOG_KEY = "ftna.trendLog";
+// The game log's categories: its column, the z key from /api/game-log, and the cell text.
+const LOG_CATS = [
+  ["PTS", "p/g", (g) => g.PTS], ["REB", "r/g", (g) => g.REB], ["AST", "a/g", (g) => g.AST],
+  ["STL", "s/g", (g) => g.STL], ["BLK", "b/g", (g) => g.BLK], ["3PM", "3/g", (g) => g["3PM"]],
+  ["FG", "fg%", (g) => `${g.FGM}/${g.FGA}`], ["FT", "ft%", (g) => `${g.FTM}/${g.FTA}`], ["TO", "to/g", (g) => g.TO],
+];
 
 const fold = (s) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const money = (v) => (v == null ? "—" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
@@ -24,6 +32,22 @@ function s(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   for (const c of children) el.append(c);
   return el;
+}
+
+function getPref(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function setPref(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // private window: the choice just won't be remembered
+  }
 }
 
 function loadPicks() {
@@ -72,6 +96,9 @@ export async function render(el, ctx) {
   const chips = h("div", { class: "trend-legend price-legend" });
   const wrap = h("div", { class: "chart-wrap price-chart" });
   const tableBox = h("div", { class: "price-table" });
+  const logBox = h("div", { class: "card" });
+  let logKey = getPref(LOG_KEY);
+  let logShown = null; // the player whose games are drawn (or being fetched)
 
   function freeSlot() {
     const used = new Set(picks.keys.map((k) => picks.slots[k]));
@@ -440,7 +467,52 @@ export async function render(el, ctx) {
       col("now", "Last day", money, "Actual $ on the last day shown (zoom out fully for today's)"),
       col("d_week", "7-day change", signed, "Last day minus a week before it"),
       col("d_range", "Change", signed, "From the first day shown to the last"),
-    ]));
+    ], { onRow: (r) => showLog(r.key), highlight: (r) => r.key === logKey }));
+    if (!picks.keys.includes(logKey) && !byKey.has(logKey)) logKey = picks.keys[0] ?? null;
+    if (logKey !== logShown) showLog(logKey);
+  }
+
+  // --- one player's games ---------------------------------------------------------------
+  // Each game's $: his z-scores in that game priced on Actual $'s line (what a season of games like it would
+  // be worth), so his games' $ average to his Actual $.
+  async function showLog(key) {
+    logKey = key;
+    logShown = key;
+    if (key) setPref(LOG_KEY, key);
+    drawTable(win[0], win[1]);
+    if (!key) { logBox.replaceChildren(); return; }
+    const p = byKey.get(key);
+    logBox.replaceChildren(h("h3", {}, `Game log: ${p?.name ?? key}`), h("p", { class: "muted small" }, "Loading…"));
+    let log;
+    try {
+      log = await get(`/api/game-log?player=${encodeURIComponent(key)}${ctx.leagueId ? `&league_id=${ctx.leagueId}` : ""}`);
+    } catch (e) {
+      if (logShown === key) logBox.replaceChildren(h("h3", {}, `Game log: ${p?.name ?? key}`), h("p", { class: "error small" }, e.message));
+      return;
+    }
+    if (logShown !== key) return; // another player was picked meanwhile
+    const options = [...new Set([key, ...picks.keys])].map((k) => h("option", { value: k, selected: k === key }, byKey.get(k)?.name ?? k));
+    const choose = h("select", { onchange: () => showLog(choose.value) }, options);
+    // FG and FT sort by their z (the cell shows makes/attempts).
+    const rows = log.games.map((g) => ({ ...g, Date: g.date, ...Object.fromEntries(LOG_CATS.map(([, z]) => [`z_${z}`, g.z[z]])) }));
+    logBox.replaceChildren(
+      h("div", { class: "controls" }, h("h3", {}, "Game log"), choose),
+      h("p", { class: "muted small" }, `Each game's $ is his z-scores in that game on Actual $'s scale (${log.nteams} teams, `
+        + `$${log.dollars_per_z} per unit of z): what a season of games just like it would be worth. His ${log.games.length} `
+        + `games average ${money(log.average)}, his Actual $. Cells are shaded by the game's z in that category; `
+        + "click a player in the table above to see his games."),
+      table(rows, [
+        { key: "Date", render: (g) => h("span", { class: "nowrap" }, dayLabel(g.date)) },
+        { key: "MIN", cls: "num", fmt: "dec1" },
+        ...LOG_CATS.map(([label, z, text]) => ({ key: label === "FG" || label === "FT" ? `z_${z}` : label, label, cls: "num",
+          title: `Shaded by the game's ${label} z (hover a cell for it)`,
+          style: (g) => zStyle(g.z[z] / 2),
+          render: (g) => h("span", { class: "nowrap", title: `z ${g.z[z].toFixed(2)}` }, String(text(g))) })),
+        { key: "Z", label: "Total z", cls: "num", fmt: "dec2", style: (g) => zStyle(g.Z / 8) },
+        { key: "price", label: "$", cls: "num strong", render: (g) => money(g.price),
+          style: (g) => (g.price < 0 ? "color: var(--error)" : "") },
+      ]),
+    );
   }
 
   el.replaceChildren(
@@ -457,6 +529,7 @@ export async function render(el, ctx) {
     chips,
     wrap,
     tableBox,
+    logBox,
   );
   draw();
   // Redraw at the new width when the window is resized (only while this tab is open).

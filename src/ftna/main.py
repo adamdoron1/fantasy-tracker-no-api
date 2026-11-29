@@ -85,6 +85,12 @@ def crawl_result(body: PageResult):
     return _crawl_reply(crawl.submit(body.id, body.status, body.final_url, body.html, body.error))
 
 
+class WatchCondition(BaseModel):
+    trigger_name: str
+    trigger_team: str
+    trigger: str = "out"
+
+
 class WatcherBody(BaseModel):
     league_id: str
     team_id: str
@@ -102,6 +108,7 @@ class WatcherBody(BaseModel):
     trigger_name: str  # the player whose status is watched (any NBA player)
     trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
     trigger: str = "out"  # out | out_or_gtd (Yahoo status) | starts | not_starting (verified lineup)
+    also: list[WatchCondition] = []  # more conditions: it acts only once all of them hold
     every_min: float = 2
 
 
@@ -192,16 +199,16 @@ class StatTrackerRefresh(BaseModel):
     direct: bool = False  # the app page hands the downloads to the extension itself
 
 
-@app.post("/api/stattracker/refresh")
-def stattracker_refresh(body: StatTrackerRefresh):
-    """Queue a download of every league's StatTracker data from Yahoo."""
-    return {"fetches": stattracker.refresh(direct=body.direct)}
+@app.post("/api/league/{league_id}/stattracker/refresh")
+def stattracker_refresh(league_id: str, body: StatTrackerRefresh):
+    """Queue downloads of the league's team pages for today (and its standings if needed)."""
+    return {"fetches": stattracker.refresh(league_id, direct=body.direct)}
 
 
-@app.get("/api/stattracker")
-def stattracker_tables():
-    """Every league's live totals and per-game table."""
-    return stattracker.tables()
+@app.get("/api/league/{league_id}/stattracker")
+def stattracker_tables(league_id: str):
+    """The league's live standings: totals, per game and each category's change today."""
+    return stattracker.tables(league_id)
 
 
 @app.post("/api/watch/test")
@@ -261,6 +268,18 @@ def get_availability():
 def get_price_trends(league_id: str | None = None):
     """Every player's Actual $ per game day since opening night (Price trends tab)."""
     return services.price_trends(league_id)
+
+
+@app.get("/api/game-log")
+def get_game_log(player: str, league_id: str | None = None):
+    """One player's games with each game's z and $ (Price trends tab)."""
+    return services.game_log(player, league_id)
+
+
+@app.get("/api/price-math")
+def get_price_math(league_id: str | None = None):
+    """The pool's mean/std per category, their correlations, and each single event's z and $ (Price math tab)."""
+    return services.price_math(league_id)
 
 
 @app.get("/api/league/{league_id}/team-prices")

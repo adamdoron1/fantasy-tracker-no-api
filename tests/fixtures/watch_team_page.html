@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><title>My Team - Yahoo Fantasy Basketball</title></head><body>
+<!-- Hand-made Yahoo team page with its lineup form for 2026-11-25. Starters: Brunson (GTD, game to come),
+     Towns (already O), Bridges (locked: his game started). Bench: Hart (O), Pritchard (no game). -->
+<form id="roster-edit-form" action="/nba/1001/3/editroster" method="post">
+<input type="hidden" name="date" value="2026-11-25"/>
+<input type="hidden" name="crumb" value="abc123"/>
+<table id="statTable0"><thead><tr><th>Pos</th><th>Player</th><th>Opp</th><th>Move</th></tr></thead><tbody>
+<tr><td>PG</td><td class="player"><a href="https://sports.yahoo.com/nba/players/6044">Jalen Brunson</a>
+<span class="ysf-player-status F-injury">GTD</span> <span>NYK - PG</span></td><td>vs BOS</td>
+<td><select name="6044"><option value="PG" selected="selected">PG</option><option value="BN">BN</option></select></td></tr>
+<tr><td>C</td><td class="player"><a href="https://sports.yahoo.com/nba/players/5432">Karl-Anthony Towns</a>
+<span class="ysf-player-status F-injury">O</span> <span>NYK - PF,C</span></td><td>vs BOS</td>
+<td><select name="5432"><option value="C" selected="selected">C</option><option value="BN">BN</option></select></td></tr>
+<tr><td>SF</td><td class="player"><a href="https://sports.yahoo.com/nba/players/6021">Mikal Bridges</a>
+<span>NYK - SF,PF</span></td><td>@MIA</td><td></td></tr>
+<tr><td>BN</td><td class="player"><a href="https://sports.yahoo.com/nba/players/5843">Josh Hart</a>
+<span class="ysf-player-status F-injury">O</span> <span>NYK - SG,SF</span></td><td>vs BOS</td>
+<td><select name="5843"><option value="BN" selected="selected">BN</option><option value="SF">SF</option></select></td></tr>
+<tr><td>BN</td><td class="player"><a href="https://sports.yahoo.com/nba/players/6555">Payton Pritchard</a>
+<span>BOS - PG,SG</span></td><td></td>
+<td><select name="6555"><option value="BN" selected="selected">BN</option><option value="PG">PG</option></select></td></tr>
+</tbody></table>
+</form>
+</body></html>

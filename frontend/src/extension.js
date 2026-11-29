@@ -12,13 +12,14 @@ export function onExtensionMessage(fn) {
   listeners.add(fn);
 }
 
-// Resolves to the extension's hello ({running, version}) if it answers within 2 s, else false.
+// Resolves to the extension's hello ({running, version}) if it answers within 5 s, else false. A sleeping
+// extension worker can take a few seconds to wake.
 export function detectExtension() {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       listeners.delete(hello);
       resolve(false);
-    }, 2000);
+    }, 5000);
     function hello(msg) {
       if (msg.type !== "hello") return;
       clearTimeout(timer);

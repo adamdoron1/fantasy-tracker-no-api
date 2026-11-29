@@ -5,6 +5,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
 
 - Python: `uv sync`; `uv run ftna-start` runs backend (port 8300, auto-reload) + Vite (port 5300),
   both on the LAN for the phone; `uv run ftna` is the backend alone. Package in `src/ftna/`.
+- Tests: `uv run pytest` (`tests/`). conftest points FTNA_DATA_DIR at an empty temp folder per test, blocks the network
+  and resets in-memory state; Yahoo pages in `tests/fixtures/` are hand-made (fake league/team names, never copy
+  `data/`). `test_real_pages.py` checks the parsers against the developer's own `data/raw/` and skips without it.
+  Known bugs are kept as `xfail(strict=True)` tests: fixing one makes it fail until the marker is removed.
 - Frontend: vanilla JS Vite app in `frontend/` (`npm run dev`, proxies `/api` to FTNA_PORT).
   `public/` holds the home-screen manifest and icons.
 - Extension: `extension/` (MV3). The worker fetches Yahoo pages; the backend decides which (`crawl.py`).
@@ -31,6 +35,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Standings: clicking a team name opens its roster's prices (`/api/league/{id}/team-prices`, `services.team_prices`:
   Actual $, and Punt $ = Actual $ under my punt for my team). Pricing Filters: "Teams" picks fantasy teams (and/or Free agent),
   client-side on Owner, remembered per league (`ftna.pricingTeams.<league>`).
+  "Show only players with" rows (client-side, `ftna.pricingCatFilters`): any category's stat or z, a/to, Actual $/Blend $,
+  Mean z, games, minutes ≥ / ≤ a value, all must hold; they only hide rows (prices still use everyone). The a/to column
+  (assists per turnover, 0 with no turnovers) is display/filter only, never priced.
 - Set lineups shows each player's Actual $ (`lineup_prices(actual=True)`; Standings' Roster $ still uses Blend $) next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
   planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
@@ -44,13 +51,16 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every
   30 s (chrome.alarms) to download a Yahoo Players search per check and to run triggered changes, which go
   through the crawl as a lineup job with `watch` (moves worked out from the lineup as read: `crawl.watch_moves`).
-  Game start times come from ESPN's scoreboard.
+  Game start times come from ESPN's scoreboard. More conditions ("+ and…"): `also: [{trigger_name, trigger_team,
+  trigger}]`; the watcher's own trigger fields are condition 0, each condition keeps its own `met`/`last_status`/fetch
+  state (Yahoo pages fetched as `<id>+<i>`), and it triggers only when the latest check of every condition holds.
   Safety rules (`watch.check`, run before adding): a watcher acts until the earlier of its player's and the
   benched player's game (`deadline`); watchers of one lineup that clash (`watch._clash`: same spot, or same player
   to different places) get a `priority`; at run time a lower one never moves what a higher one placed (`protected`),
   a higher one may bench what a lower one placed (`may_bench`), and a lower one after a higher one is `skipped`.
   Target spot "ANY" (any open spot), and the fallback when a chosen spot was filled since: `crawl.place_player`, a
-  small exact assignment (bitmask DP) over the unlocked active spots: players with a game keep an active spot (may
+  small exact assignment (bitmask DP; `crawl.NoSpot` when nothing fits, recorded as result `no_spot`: the watcher goes
+  back to watching and tries again once its conditions hold at a later check, until its deadline) over the unlocked active spots: players with a game keep an active spot (may
   move), players without one may be benched, fewest changes win; other pending ANY watchers' players (`reserve`, by
   priority) get room kept where possible. ANY watchers never clash over a spot.
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend
@@ -75,14 +85,27 @@ extension (the Yahoo API is closed). See README.md for the flow.
   scores change. SVG line chart: pick players / a fantasy or NBA team's players (max 16: the 8 `--team-N` hues, then
   dashed), a point per day, 880px tall, crosshair + tooltip for all lines, legend click hides, hover highlights; zoom: drag a box
   (sideways = days, taller = dollars too), zoom in/out, ◀ ▶ pan, Reset, presets; picks in localStorage `ftna.trendPicks`.
-- Stats tracker tab (`stattracker.py`, all leagues): Yahoo's StatTracker JSON per league
-  (`pub-api.fantasysports.yahoo.com/fantasy/v3/redzone/nba?league_id=`, cookies, so the extension downloads it:
-  straight away via the app page's port message `fetch` → "fetched", or via the 30 s poll; ids `st-<league>` go
-  through `/api/watch/page`; saved as `data/raw/redzone_<league>.json`). It has every team's players, current spot
-  and what each added up to `lastUpdatedDate` (roto leagues only; dropped players at "--"); sums equal
-  Yahoo's standings. Days after that come from ESPN box scores (summary per game, live) for players in active spots
-  (today: current lineup; an earlier day Yahoo hasn't counted yet: that day's lineups, saved from its last download in
-  `data/stattracker_lineups.json`; the poll queues one download per league after the day's last tip-off). Totals / per game with roto points; auto update every 30 s (Yahoo's part every 5 min).
+  Game log under the table (click a player row; `/api/game-log`, `services.game_log`, last pick in `ftna.trendLog`): each game's
+  z per category and $ = that game's stats through Actual $'s own lines (`_game_scale`: every category's z is linear in the
+  stats, coefficients fitted exactly from the season's z-scores; $ on `_price_line`), so a player's games average to his Actual $.
+- Price math tab (`services.price_math`, `/api/price-math`, `views/pricemath.js`, under "Less interesting features"): Actual $'s
+  pool (top nteams x 13 by total z) mean and std per category, read back from `_game_scale`'s exact lines (coefficient = 1/std;
+  percentages: pool % and impact std), a game of zeros (each line's constant; 0/0 = pool %, so FG%/FT% z = 0), the pool's z correlation matrix, and the z / $ one event adds to a game's line
+  (its own category alone, and with what comes along: a made 3 = 3 PTS + 3PM + made FG).
+- Stats tracker tab (`stattracker.py`, `/api/league/{id}/stattracker`, the selected roto league): live standings =
+  each team's season totals from its team log (`/teamlog` Totals row, `yp.parse_teamlog`: the standings' numbers with
+  makes/attempts), read before the first tip-off (by the league refresh after the standings, crawl `teamlog`
+  jobs, or the tab's updates; `data/stattracker_base/<league>.json` keeps a week of `logs`, `lines`, `starts` per day).
+  Yahoo counts a night's games only ~4:30am ET, so each log is checked (`_starts`) against last night's line (its team
+  page `team?date=<yesterday>`, read the next day) and yesterday's start (the tracker's own, else yesterday's standings
+  snapshot GP): GP = start + last night → the log is the start; GP = start → log + last night's line (log re-read every
+  `LOG_RETRY_S` until Yahoo catches up); no log today → yesterday's start + last night; anything else → an error
+  + each team's line today from its team
+  page (`team?date=<day>`, `yp.parse_team_day`: Yahoo's "Starting Lineup Totals" row; GP = active-spot players whose line
+  isn't all zeros). No estimates: without every team's pre-game log the tab shows an error, no table. Pages go through the extension (app page port `fetch`, 3 at a time with
+  the crawl's pauses, or the 30 s poll; Yahoo sometimes cuts a page off with HTTP 200: no `</html>` = retried once, then
+  reported; ids `st-<league>-<team|log<team>|y<day>_<team>>` via `/api/watch/page`). The day turns at 3am ET. Tables: totals, per
+  game, and per-game roto points gained/lost per category since the start of the day. Auto update every minute.
 - Player photos: `headshots.py` (`/api/headshot?name=`) maps a name to its NBA.com id (box scores, then nba_api's
   static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`).
 - Windows package: `uv run ftna-package` (`package.py`) → `dist/FantasyTracker-Windows.zip`; scripts in `windows/`

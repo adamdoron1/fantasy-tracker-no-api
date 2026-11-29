@@ -1,340 +1,380 @@
-"""Stat tracker tab: live team stats per league, totals and per game.
+"""Stats tracker tab: one roto league's live standings (totals and per game) and each category's change.
 
-Yahoo's StatTracker (sports.yahoo.com/nba/gamechannel/?lid=<league>) loads one JSON per league,
-pub-api.fantasysports.yahoo.com/fantasy/v3/redzone/nba?league_id=<id>, with the user's Yahoo cookies.
-The extension downloads it (straight away through the app page's port, or handed out by the 30-second
-poll). It holds every team's players, each one's current lineup spot and what he has added to that
-team up to ``lastUpdatedDate`` (the season; roto leagues only, head-to-head ones are left out; players no longer on the
-team are listed too, at "--"). The sums match Yahoo's standings exactly.
+Starting point: each team's season totals from before the day's first tip-off, from its team log
+(/teamlog's Totals row: the standings' numbers, with makes and attempts), read before the first game: by
+the league refresh when it saves the day's standings (crawl.py), or by the tab's updates.
 
-Games after ``lastUpdatedDate`` (today's, and last night's until Yahoo's overnight update) come from
-ESPN's box scores, live: each player in an active spot adds his line. Those days use the current
-lineup, as Yahoo's own StatTracker does.
+Yahoo counts the night's games only around 4:30am ET, so a log read after the day turns (3am) may not
+have them yet. Each log is checked against last night's line from the team's page (team?date=<yesterday>,
+final by then) and the team's games at the start of yesterday (the tracker's own start for yesterday, or
+else yesterday's standings snapshot):
+- GP = yesterday's start + last night's games: the log has them; it is the start.
+- GP = yesterday's start: Yahoo hasn't counted last night yet; the start is the log + last night's line,
+  and the log is read again (every LOG_RETRY_S) until Yahoo has them.
+- anything else: an error (no estimates). Without a log read today, yesterday's start + last night's line.
+
+On top of it, each team's line for the day from its Yahoo team page (team?date=<day>, live while games
+are on; downloaded by the extension): Yahoo's "Starting Lineup Totals" row, and as games played the
+players in an active spot whose line isn't all zeros. The day turns at 3am ET, like the snapshots, so
+late games count toward the day they started on.
 """
 
 import json
-import re
 import threading
 import time
-import unicodedata
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
 
-from ftna import store
+from ftna import store, yahoo_pages as yp
 from ftna.config import DATA_DIR
 
-REDZONE_URL = "https://pub-api.fantasysports.yahoo.com/fantasy/v3/redzone/nba?league_id={}&format=json"
 SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={}"
-SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={}"
-RAW_DIR = DATA_DIR / "raw"
 ET = ZoneInfo("America/New_York")
 FETCH_RETRY_S = 90  # hand a download out again if no answer came back by then
-INACTIVE = {"BN", "IL", "IL+", "NA", "--", ""}
-
-# Yahoo stat ids in the redzone answer.
-GP, FGA, FGM, FTA, FTM, TPM, PTS, REB, AST, ST, BLK, TO = "0", "3", "4", "6", "7", "10", "12", "15", "16", "17", "18", "19"
-COUNTS = [GP, FGM, FGA, FTM, FTA, TPM, PTS, REB, AST, ST, BLK, TO]
-# The table's categories: (Yahoo id, label); FG% and FT% are worked out from made / attempted.
-CATEGORIES = [("5", "FG%"), ("8", "FT%"), (TPM, "3PTM"), (PTS, "PTS"), (REB, "REB"), (AST, "AST"), (ST, "ST"),
-              (BLK, "BLK"), (TO, "TO")]
+INACTIVE = {"BN", "IL", "IL+", "NA"}
+CATEGORIES = ["FG%", "FT%", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
 LOWER_IS_BETTER = {"TO"}
-_ESPN_TO_YAHOO = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
+COUNTS = ["GP", *yp.DAY_LINE[1:]]  # FGM, FGA, FTM, FTA, 3PTM, ... (MIN only tells who played)
+LOGS_DIR = DATA_DIR / "stattracker_base"  # <league>.json: {"logs" | "lines" | "starts": {day: {team_id: {"at", "line", ...}}}}
+KEEP_DAYS = 7
+LOG_RETRY_S = 600  # read the team logs again this often while Yahoo hasn't counted last night's games
 
-_lock = threading.Lock()
-_pending: dict[str, float] = {}  # league_id -> when handed out (0 = waiting for the poll)
-_latest: dict[str, dict] = {}  # league_id -> {"fetched", "data"} and/or "error"
-_cache: dict[str, tuple[float, object]] = {}  # ESPN url -> (fetched at, json)
-# Each day's lineups (ET date -> team -> players in active spots), from that day's last download: games of a
-# day Yahoo hasn't counted yet (last night's, after midnight) are added with that day's lineup, not today's.
-LINEUPS_PATH = DATA_DIR / "stattracker_lineups.json"
-KEEP_DAYS = 5
-_locked_day = ""  # the day whose after-the-last-tip-off download was already queued
+_lock = threading.RLock()
+_pending: dict[str, tuple[float, str]] = {}  # fetch id -> (when handed out, 0 = waiting for the poll; url)
+_live: dict[str, dict] = {}  # league_id -> {"day", "teams": {team_id: today's line}, "errors": {key: message}}
+_tips: dict[str, tuple[float, datetime | None]] = {}  # day -> (looked up at, first tip-off)
+_logs_asked: dict[str, float] = {}  # league_id -> when its team logs were last asked for
 
 
 # --- downloads (through the extension) ----------------------------------------------
 
-def refresh(league_ids: list[str] | None = None, direct: bool = False) -> list[dict]:
-    """Queue a download of each league's StatTracker data (all leagues by default). With ``direct``
-    the app page hands them to the extension itself: they're returned and marked as sent; otherwise
-    the extension's next poll picks them up."""
-    ids = league_ids or [lg["league_id"] for lg in _roto_leagues()]
+def refresh(league_id: str, direct: bool = False) -> list[dict]:
+    """Queue downloads of the league's team pages for today, last night's pages still missing, and (before
+    the first game) the team logs today's start still needs. With ``direct`` the app page hands them to the
+    extension itself: they're returned and marked as sent; otherwise the extension's next poll picks them up."""
+    league = store.load_league(league_id) or {}
+    day = _day()
+    prev = _prev(day)
+    items = {f"st-{league_id}-{tid}": yp.team_url(league_id, tid, day) for tid in league.get("teams") or {}}
+    items.update({f"st-{league_id}-y{prev}_{tid}": yp.team_url(league_id, tid, prev) for tid in wants_lines(league_id)})
     with _lock:
-        for league_id in ids:
-            if league_id not in _pending or direct:
-                _pending[league_id] = 0
-        return _take(ids) if direct else []
+        logs = wants_teamlogs(league_id)
+        have = _load(league_id)["logs"].get(day, {})
+        # A log never read today is asked for at once; the rest (waiting for Yahoo) every LOG_RETRY_S.
+        if any(t in have for t in logs) and time.time() - _logs_asked.get(league_id, 0) < LOG_RETRY_S:
+            logs = [t for t in logs if t not in have]
+        if logs:
+            _logs_asked[league_id] = time.time()
+    items.update({f"st-{league_id}-log{tid}": yp.teamlog_url(league_id, tid) for tid in logs})
+    with _lock:
+        for fid, url in items.items():
+            if fid not in _pending or direct:
+                _pending[fid] = (0, url)
+        return _take(set(items)) if direct else []
 
 
-def _take(ids: list[str] | None = None) -> list[dict]:
+def _take(ids: set[str] | None = None) -> list[dict]:
     out = []
-    for league_id, sent in _pending.items():
-        if (ids is None or league_id in ids) and time.time() - sent > FETCH_RETRY_S:
-            _pending[league_id] = time.time()
-            out.append({"id": f"st-{league_id}", "url": REDZONE_URL.format(league_id)})
+    for fid, (sent, url) in _pending.items():
+        if (ids is None or fid in ids) and time.time() - sent > FETCH_RETRY_S:
+            _pending[fid] = (time.time(), url)
+            out.append({"id": fid, "url": url})
     return out
 
 
 def poll_fetches() -> list[dict]:
     with _lock:
-        _queue_after_lock()
         return _take()
 
 
-def page(league_id: str, http_status: int, text: str, error: str = "") -> None:
-    """A downloaded redzone answer (from /api/watch/page)."""
+def page(key: str, http_status: int, html: str, error: str = "") -> None:
+    """A downloaded page (from /api/watch/page); key is "<league>-<team id>" (today's team page),
+    "<league>-log<team id>" (team log) or "<league>-y<day>_<team id>" (that past day's team page)."""
+    league_id, _, what = key.partition("-")
+    day = _day()
     with _lock:
-        _pending.pop(league_id, None)
-        entry = dict(_latest.get(league_id) or _from_disk(league_id) or {})
-        entry.pop("error", None)
-        if http_status != 200 or not text:
-            entry["error"] = f"Yahoo download failed: {error or f'HTTP {http_status}'}"
-        else:
-            try:
-                data = json.loads(text)["service"]["leagues"][league_id]
-            except (ValueError, KeyError, TypeError):
-                entry["error"] = "Yahoo didn't send the StatTracker data (logged out of Yahoo?)"
-            else:
-                (RAW_DIR / f"redzone_{league_id}.json").write_text(text, encoding="utf-8")
-                entry.update(fetched=time.time(), data=data, players=_players(text))
-                _save_lineups(league_id, data)
-        _latest[league_id] = entry
-
-
-def _roto_leagues() -> list[dict]:
-    """The tab covers roto leagues only (head-to-head ones have no season table to track)."""
-    return [lg for lg in store.list_leagues() if "head" not in lg.get("scoring_type", "").lower()]
-
-
-def _active(team: dict) -> list[str]:
-    return [str(p["id"]) for p in team.get("players") or [] if p.get("id") and p.get("position") not in INACTIVE]
-
-
-def _load_lineups() -> dict:
-    try:
-        return json.loads(LINEUPS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_lineups(league_id: str, data: dict) -> None:
-    """Keep this download's lineups as today's (the last download of a day wins)."""
-    saved = _load_lineups()
-    days = saved.setdefault(league_id, {})
-    days[_today()] = {"at": time.time(), "teams": {tid: _active(t) for tid, t in (data.get("teams") or {}).items()}}
-    for day in sorted(days)[:-KEEP_DAYS]:
-        del days[day]
-    LINEUPS_PATH.write_text(json.dumps(saved), encoding="utf-8")
-
-
-def _queue_after_lock() -> None:
-    """Once today's last game has tipped off, lineups can't change any more: download every league once
-    then, so tonight's games are counted with tonight's lineups after midnight (even with the tab closed)."""
-    global _locked_day
-    today = _today()
-    if _locked_day == today:
+        _pending.pop(f"st-{key}", None)
+        live = _live.get(league_id)
+        if live is None or live["day"] != day:
+            live = _live[league_id] = {"day": day, "teams": {}, "errors": {}}
+        live["errors"].pop(what, None)
+        if http_status != 200 or not html:
+            live["errors"][what] = f"Yahoo download failed: {error or f'HTTP {http_status}'}"
+            return
+        if "</html>" not in html[-5000:].lower():
+            live["errors"][what] = "Yahoo stopped sending the page partway; it's asked for again at the next update"
+            return
+        if yp.is_signed_out(html):
+            live["errors"][what] = "Yahoo sent the page logged out: log in to Yahoo in the extension's Chrome profile"
+            return
+    store.save_raw(f"stattracker_{league_id}_{what}", html)
+    if what.startswith("log"):
+        try:
+            save_teamlog(league_id, what[3:], html)
+        except ValueError as e:
+            with _lock:
+                live["errors"][what] = f"Team log: {e}"
         return
     try:
-        board = _espn(SCOREBOARD_URL.format(today.replace("-", "")), 300)
-    except (requests.RequestException, ValueError):
+        line, played = _team_line(html)
+    except ValueError as e:
+        with _lock:
+            live["errors"][what] = f"Team page: {e}"
         return
-    starts = [datetime.fromisoformat(e["date"].replace("Z", "+00:00")) for e in board.get("events", [])]
-    if not starts or datetime.now(ET) < max(starts) + timedelta(minutes=5):
+    if what.startswith("y"):
+        past, _, tid = what[1:].partition("_")
+        _remember("lines", league_id, past, tid, line)
         return
-    _locked_day = today
-    saved = _load_lineups()
-    for lg in _roto_leagues():
-        snap = saved.get(lg["league_id"], {}).get(today)
-        if (snap is None or snap["at"] < max(starts).timestamp()) and lg["league_id"] not in _pending:
-            _pending[lg["league_id"]] = 0
+    with _lock:
+        live["teams"][what] = {"line": line, "played": played, "fetched": time.time()}
 
 
-def _players(text: str) -> dict[str, dict]:
-    return {pid: {"name": p.get("name", ""), "team": p.get("team", "")}
-            for pid, p in (json.loads(text)["service"].get("players") or {}).items()}
+def _team_line(html: str) -> tuple[dict, list[str]]:
+    """A team page's line for its day ({"GP", *DAY_LINE}): Yahoo's totals row (else the active players'
+    lines added up), GP = players in an active spot whose line isn't all zeros (also returned, by name)."""
+    parsed = yp.parse_team_day(html)
+    active = [p for p in parsed["players"] if p["slot"] not in INACTIVE]
+    played = [p["name"] for p in active if any(p["line"].values())]
+    line = parsed["totals"] or {k: sum(p["line"][k] for p in active) for k in yp.DAY_LINE}
+    return {**line, "GP": len(played)}, played
 
 
-def _from_disk(league_id: str) -> dict | None:
-    """The last download saved, so the tables survive a backend restart."""
-    path = RAW_DIR / f"redzone_{league_id}.json"
-    try:
-        text = path.read_text(encoding="utf-8")
-        return {"fetched": path.stat().st_mtime, "data": json.loads(text)["service"]["leagues"][league_id],
-                "players": _players(text)}
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+# --- the starting point -----------------------------------------------------------------
+
+def _day() -> str:
+    """The game day (ET), turning at 3am like the standings snapshots."""
+    return (datetime.now(ET) - timedelta(hours=3)).date().isoformat()
 
 
-# --- live box scores (ESPN) -------------------------------------------------------------
-
-def _espn(url: str, max_age: float) -> dict:
-    hit = _cache.get(url)
-    if hit and time.time() - hit[0] < max_age:
+def _first_tip(day: str) -> datetime | None:
+    hit = _tips.get(day)
+    if hit and time.time() - hit[0] < 600:
         return hit[1]
-    data = requests.get(url, timeout=15).json()
-    _cache[url] = (time.time(), data)
-    return data
-
-
-def _name_key(name: str) -> str:
-    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
-    words = [w for w in re.sub(r"[^a-z ]", "", name.replace("-", " ")).split() if w not in ("jr", "sr", "ii", "iii", "iv")]
-    return " ".join(words)
-
-
-def _made_att(text: str) -> tuple[int, int]:
     try:
-        made, att = text.split("-")
-        return int(made), int(att)
-    except ValueError:
-        return 0, 0
+        board = requests.get(SCOREBOARD_URL.format(day.replace("-", "")), timeout=15).json()
+        starts = [datetime.fromisoformat(e["date"].replace("Z", "+00:00")) for e in board.get("events", [])]
+    except (requests.RequestException, ValueError, KeyError):
+        return hit[1] if hit else None
+    tip = min(starts) if starts else None
+    _tips[day] = (time.time(), tip)
+    return tip
 
 
-def _day_lines(day: str) -> tuple[dict[tuple[str, str], dict], dict[str, str]]:
-    """Every player's box-score line on a day (ET): {(team, name key): {stat id: value, "live": bool}},
-    and each team's game state (pre / in / post)."""
-    board = _espn(SCOREBOARD_URL.format(day.replace("-", "")), 30 if day == _today() else 300)
-    lines: dict[tuple[str, str], dict] = {}
-    states: dict[str, str] = {}
-    for event in board.get("events", []):
-        state = event["status"]["type"]["state"]
-        for c in event["competitions"][0]["competitors"]:
-            abbr = c["team"]["abbreviation"]
-            states[_ESPN_TO_YAHOO.get(abbr, abbr)] = state
-        if state == "pre":
-            continue
-        summary = _espn(SUMMARY_URL.format(event["id"]), 20 if state == "in" else 24 * 3600)
-        for side in summary.get("boxscore", {}).get("players", []):
-            abbr = side["team"]["abbreviation"]
-            team = _ESPN_TO_YAHOO.get(abbr, abbr)
-            for block in side.get("statistics", []):
-                labels = block.get("labels") or []
-                for a in block.get("athletes", []):
-                    if not a.get("stats"):
-                        continue  # did not play
-                    s = dict(zip(labels, a["stats"]))
-                    fgm, fga = _made_att(s.get("FG", ""))
-                    tpm, _ = _made_att(s.get("3PT", ""))
-                    ftm, fta = _made_att(s.get("FT", ""))
-                    num = lambda k: int(s[k]) if str(s.get(k, "")).lstrip("-").isdigit() else 0
-                    minutes = num("MIN")
-                    line = {GP: 1 if minutes > 0 or fga or fta or num("PTS") else 0, FGM: fgm, FGA: fga, FTM: ftm,
-                            FTA: fta, TPM: tpm, PTS: num("PTS"), REB: num("REB"), AST: num("AST"), ST: num("STL"),
-                            BLK: num("BLK"), TO: num("TO"), "live": state == "in"}
-                    lines[(team, _name_key(a["athlete"]["displayName"]))] = line
-    return lines, states
+def _tip_or_noon(day: str) -> datetime:
+    return _first_tip(day) or datetime.fromisoformat(f"{day}T12:00").replace(tzinfo=ET)
+
+
+def _started(day: str) -> bool:
+    return datetime.now(ET) >= _tip_or_noon(day)
+
+
+def _prev(day: str) -> str:
+    return (datetime.fromisoformat(day) - timedelta(days=1)).date().isoformat()
+
+
+def _logs_path(league_id: str) -> Path:
+    return LOGS_DIR / f"{league_id}.json"
+
+
+def _load(league_id: str) -> dict[str, dict]:
+    """{"logs": team logs read before a day's first game, "lines": a day's final line per team (its team
+    page, read the next day), "starts": each day's starting point}, each {day: {team_id: {"at", "line", ...}}}."""
+    try:
+        saved = json.loads(_logs_path(league_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    if "day" in saved:  # the earlier one-day file: just that day's logs
+        saved = {"logs": {saved["day"]: saved.get("teams", {})}}
+    return {k: saved.get(k, {}) for k in ("logs", "lines", "starts")}
+
+
+def _remember(kind: str, league_id: str, day: str, team_id: str, line: dict, **extra) -> None:
+    with _lock:
+        saved = _load(league_id)
+        saved[kind].setdefault(day, {})[team_id] = {"at": datetime.now(ET).isoformat(timespec="seconds"),
+                                                     "line": line, **extra}
+        _write(league_id, saved)
+
+
+def _write(league_id: str, saved: dict[str, dict]) -> None:
+    keep = sorted({d for part in saved.values() for d in part})[-KEEP_DAYS:]
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    _logs_path(league_id).write_text(json.dumps({k: {d: v for d, v in part.items() if d in keep}
+                                                 for k, part in saved.items()}), encoding="utf-8")
+
+
+def teamlogs(league_id: str, day: str) -> dict[str, dict]:
+    """{team_id: {"at", "line"}}: the team logs read on the day before its first game."""
+    return _load(league_id)["logs"].get(day, {})
+
+
+def wants_teamlogs(league_id: str) -> list[str]:
+    """Before the day's first game: the teams whose start doesn't come from a team log with last night's
+    games in it yet (else [])."""
+    day = _day()
+    if _started(day):
+        return []
+    league = store.load_league(league_id) or {}
+    starts, _ = _starts(league, day) if league else ({}, [])
+    return [tid for tid in league.get("teams") or {} if (starts.get(tid) or {}).get("source") != "log"]
+
+
+def wants_lines(league_id: str) -> list[str]:
+    """The teams whose final line for yesterday (their team page) isn't saved yet."""
+    have = _load(league_id)["lines"].get(_prev(_day()), {})
+    return [tid for tid in (store.load_league(league_id) or {}).get("teams") or {} if tid not in have]
+
+
+def save_teamlog(league_id: str, team_id: str, html: str) -> None:
+    """Keep a team log's totals for the day, if no game has started yet (after that they already hold
+    some of the day). Raises ValueError if the page has no Totals row."""
+    line = yp.parse_teamlog(html)
+    day = _day()
+    if not _started(day):
+        _remember("logs", league_id, day, team_id, line)
+
+
+def _plus(a: dict, b: dict) -> dict:
+    return {k: a.get(k, 0) + b.get(k, 0) for k in COUNTS}
+
+
+def _snapshot_gp(league_id: str, day: str) -> dict[str, int]:
+    """Each team's GP in the day's standings snapshot (a morning read: the games before that day)."""
+    snap = store.load_standings_history(league_id).get(day) or {}
+    if snap.get("backfill"):
+        return {}
+    out = {}
+    for tid, t in (snap.get("teams") or {}).items():
+        gp = str(t.get("stats", {}).get("GP", "")).replace(",", "")
+        if gp.isdigit():
+            out[tid] = int(gp)
+    return out
+
+
+def _starts(league: dict, day: str) -> tuple[dict[str, dict], dict[str, str]]:
+    """Each team's start for the day: ({team_id: {"at", "line", "source"}}, {team_id: why it has none}).
+    source "log": the day's team log; "log+last": the log, which Yahoo hadn't updated yet, + last night's
+    line; "chain": yesterday's start + last night's line (no log read today). Saved as the day's starts."""
+    league_id = league["league_id"]
+    prev = _prev(day)
+    with _lock:
+        saved = _load(league_id)
+        logs, lasts = saved["logs"].get(day, {}), saved["lines"].get(prev, {})
+        before = {tid: s["line"]["GP"] for tid, s in saved["starts"].get(prev, {}).items()}
+        snap = _snapshot_gp(league_id, prev)
+        starts, problems = {}, {}
+        for tid in league.get("teams") or {}:
+            log, last = logs.get(tid), lasts.get(tid)
+            ref = before.get(tid, snap.get(tid))
+            if last is None:
+                problems[tid] = "waiting for last night's line from its team page"
+            elif log is None:
+                if tid in saved["starts"].get(prev, {}):
+                    starts[tid] = {"at": last["at"], "line": _plus(saved["starts"][prev][tid]["line"], last["line"]),
+                                   "source": "chain"}
+                else:
+                    problems[tid] = "no team log read before today's first game"
+            else:
+                gp, night = log["line"]["GP"], last["line"]["GP"]
+                if night == 0 or (ref is not None and gp == ref + night):
+                    starts[tid] = {**log, "source": "log"}
+                elif gp == ref:
+                    starts[tid] = {**log, "line": _plus(log["line"], last["line"]), "source": "log+last"}
+                elif ref is None:
+                    problems[tid] = ("can't tell whether its team log has last night's games: no start for yesterday "
+                                     "and no standings snapshot from yesterday morning")
+                else:
+                    problems[tid] = (f"its team log has {gp} games, but yesterday started at {ref} and last night's "
+                                     f"page has {night}: neither {ref} nor {ref + night}")
+        if starts and saved["starts"].get(day) != starts:
+            saved["starts"][day] = starts
+            _write(league_id, saved)
+    return starts, problems
 
 
 # --- the tables -------------------------------------------------------------------------
 
+def _values(counts: dict[str, float], per_game: bool) -> dict[str, float | None]:
+    g = counts["GP"]
+    out: dict[str, float | None] = {"GP": g,
+                                    "FG%": counts["FGM"] / counts["FGA"] if counts["FGA"] else None,
+                                    "FT%": counts["FTM"] / counts["FTA"] if counts["FTA"] else None}
+    for c in CATEGORIES[2:]:
+        out[c] = (counts[c] / g if g else None) if per_game else counts[c]
+    return out
+
+
 def _ranks(values: dict[str, float | None], lower_better: bool) -> dict[str, float]:
     """Roto points: n for the best, 1 for the worst, ties share the average."""
-    have = {k: v for k, v in values.items() if v is not None}
-    order = sorted(have.values(), reverse=not lower_better)
-    n = len(have)
+    have = {k: (-v if lower_better else v) for k, v in values.items() if v is not None}
+    order = sorted(have.values(), reverse=True)
+    n = len(order)
     out = {}
     for k, v in have.items():
         first = order.index(v)
-        last = len(order) - 1 - order[::-1].index(v)
+        last = n - 1 - order[::-1].index(v)
         out[k] = n - (first + last) / 2
     return out
 
 
-def _with_categories(totals: dict[str, float], per_game: bool) -> dict[str, float | None]:
-    g = totals.get(GP, 0)
-    out: dict[str, float | None] = {"FG%": totals[FGM] / totals[FGA] if totals.get(FGA) else None,
-                                    "FT%": totals[FTM] / totals[FTA] if totals.get(FTA) else None}
-    for sid, label in CATEGORIES:
-        if label not in out:
-            v = totals.get(sid, 0)
-            out[label] = (v / g if g else None) if per_game else v
-    out["GP"] = g
-    return out
+def _score(rows: list[dict], field: str, categories: list[str]) -> None:
+    """Adds pts_<category> and Total to each row's ``field`` table."""
+    for r in rows:
+        r[field]["Total"] = 0.0
+    for c in categories:
+        ranked = _ranks({r["team_id"]: r[field][c] for r in rows}, c in LOWER_IS_BETTER)
+        for r in rows:
+            pts = ranked.get(r["team_id"])
+            r[field][f"pts_{c}"] = pts
+            r[field]["Total"] += pts or 0
 
 
-def _league_table(league_id: str, entry: dict, today: str) -> dict:
-    lg = entry["data"]
-    players = entry.get("players", {})
-    base_day = lg.get("lastUpdatedDate") or today
-    first = datetime.strptime(base_day, "%Y-%m-%d") + timedelta(days=1)
-    days = []
-    while first.strftime("%Y-%m-%d") <= today:
-        d = first.strftime("%Y-%m-%d")
-        days.append(d)
-        first += timedelta(days=1)
-    live_days = [(d, *_day_lines(d)) for d in days]
-    saved = _load_lineups().get(league_id, {})
-    # Who counts on each added day: today's lineup today; an earlier day's from that day's saved lineups.
-    guessed = [d for d in days if d != today and d not in saved]
-    teams = []
-    for tid, t in (lg.get("teams") or {}).items():
-        base = {k: 0 for k in COUNTS}
-        added = {k: 0 for k in COUNTS}
-        playing_now = []
-        for p in t.get("players") or []:
-            if not p.get("id"):
-                continue
-            if isinstance(p.get("stats"), dict):
-                for k in COUNTS:
-                    base[k] += p["stats"].get(k, 0) or 0
-            info = players.get(str(p["id"]), {})
-            key = (info.get("team", ""), _name_key(info.get("name", "")))
-            for d, lines, _ in live_days:
-                if d in saved and d != today:
-                    if str(p["id"]) not in saved[d]["teams"].get(tid, []):
-                        continue
-                elif p.get("position") in INACTIVE:
-                    continue
-                line = lines.get(key)
-                if line is None:
-                    continue
-                for k in COUNTS:
-                    added[k] += line[k]
-                if line["live"]:
-                    playing_now.append(info.get("name", ""))
-        totals = {k: base[k] + added[k] for k in COUNTS}
-        teams.append({"team_id": tid, "Team": t.get("name", ""), "mine": bool(t.get("isOwned")),
-                      "totals": _with_categories(totals, False), "per_game": _with_categories(totals, True),
-                      "added_gp": added[GP], "added": _with_categories(added, False), "live": playing_now})
-    labels = [label for _, label in CATEGORIES]
-    for mode in ("totals", "per_game"):
-        points = {r["team_id"]: 0.0 for r in teams}
-        for c in labels:
-            ranked = _ranks({r["team_id"]: r[mode][c] for r in teams}, c in LOWER_IS_BETTER)
-            for r in teams:
-                r[mode][f"pts_{c}"] = ranked.get(r["team_id"])
-                points[r["team_id"]] += ranked.get(r["team_id"], 0)
-        for r in teams:
-            r[mode]["Total"] = points[r["team_id"]]
-    return {"league_id": league_id, "name": lg.get("name", ""), "yahoo_through": base_day, "live_days": days, "guessed_days": guessed, "categories": labels, "teams": teams}
-
-
-def tables() -> dict:
-    """Every league's live table, from the latest Yahoo download plus ESPN's box scores."""
-    today = _today()
-    out = []
+def tables(league_id: str) -> dict:
+    """The league's live standings: start-of-day totals plus each team's line so far today."""
+    league = store.load_league(league_id)
+    if league is None:
+        return {"error": "Refresh this league from Yahoo first."}
+    if "head" in league.get("scoring_type", "").lower():
+        return {"error": "The stats tracker covers roto leagues only."}
+    day = _day()
     with _lock:
-        pending = set(_pending)
-        entries = {}
-        for lg in _roto_leagues():
-            league_id = lg["league_id"]
-            if league_id not in _latest:
-                disk = _from_disk(league_id)
-                if disk:
-                    _latest[league_id] = disk
-            entries[league_id] = (lg, dict(_latest.get(league_id) or {}))
-    for league_id, (lg, entry) in entries.items():
-        row = {"league_id": league_id, "name": lg.get("name", ""), "fetched": entry.get("fetched"),
-               "error": entry.get("error"), "pending": league_id in pending}
-        if entry.get("data"):
-            try:
-                row.update(_league_table(league_id, entry, today))
-            except requests.RequestException as e:
-                row["error"] = f"ESPN box scores failed: {e}"
-        out.append(row)
-    return {"today": today, "leagues": out}
-
-
-def _today() -> str:
-    return datetime.now(ET).strftime("%Y-%m-%d")
+        live = _live.get(league_id) if _live.get(league_id, {}).get("day") == day else None
+        live = {"teams": dict(live["teams"]), "errors": dict(live["errors"])} if live else {"teams": {}, "errors": {}}
+        pending = any(fid.startswith(f"st-{league_id}-") for fid in _pending)
+    out = {"league_id": league_id, "name": league.get("name", ""), "day": day, "pending": pending,
+           "errors": live["errors"]}
+    teams = league.get("teams") or {}
+    name = lambda tid: teams[tid].get("name") or f"Team {tid}"  # noqa: E731
+    starts, problems = _starts(league, day)
+    if problems or not teams:
+        n = len(teams)
+        out["error"] = (f"Today's starting point is ready for {n - len(problems)} of {n} teams. "
+                        + "; ".join(f"{name(tid)}: {why}" for tid, why in problems.items()) + ". "
+                        + ("The pages are asked for again with each update." if not _started(day)
+                           else "A team log can only be used before the first game starts."))
+        return out
+    base = {tid: {"name": name(tid), "counts": {k: float(starts[tid]["line"].get(k, 0)) for k in COUNTS},
+                  "at": starts[tid]["at"], "source": starts[tid]["source"]} for tid in teams}
+    shown = (league.get("team_stats") or [{}])[0]
+    categories = [c for c in CATEGORIES if c in shown] or CATEGORIES
+    my_team = league.get("my_team_id")
+    rows = []
+    for tid, t in base.items():
+        start = t["counts"]
+        today = live["teams"].get(tid)
+        line = today["line"] if today else dict.fromkeys(COUNTS, 0)
+        now = {k: start[k] + line.get(k, 0) for k in COUNTS}
+        rows.append({"team_id": tid, "Team": t["name"], "mine": tid == my_team, "source": t["source"],
+                     "start": _values(start, False), "start_per_game": _values(start, True),
+                     "totals": _values(now, False), "per_game": _values(now, True),
+                     "today": {k: line.get(k, 0) for k in COUNTS}, "played": today["played"] if today else [],
+                     "fetched": today["fetched"] if today else None})
+    for field in ("start", "start_per_game", "totals", "per_game"):
+        _score(rows, field, categories)
+    teams_fetched = [r["fetched"] for r in rows if r["fetched"]]
+    out.update(start_at=min(t["at"] for t in base.values()), categories=categories, teams=rows, teams_read=len(teams_fetched),
+               fetched=min(teams_fetched) if len(teams_fetched) == len(rows) else None)
+    return out

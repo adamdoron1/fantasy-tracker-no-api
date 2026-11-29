@@ -126,8 +126,8 @@ function planRows(l) {
     if (!p) continue;
     if (w.slot === "BN" && p.planned === "BN") continue; // a bench-if-not-starting watcher for a player already on BN
     const any = w.slot === "ANY"; // "any open spot": shown after the last active spot
-    const when = w.trigger_name === w.player_name ? WHEN[w.trigger] || w.trigger
-      : `${w.trigger_name} ${WHEN[w.trigger] || w.trigger}`;
+    const when = [w, ...(w.also || [])].map((c) => (c.trigger_name === w.player_name ? WHEN[c.trigger] || c.trigger
+      : `${c.trigger_name} ${WHEN[c.trigger] || c.trigger}`)).join(" and ");
     p.watched = p.watched ? `${p.watched} / ${when}` : when;
     const ghost = { ...p, ghost: true, when, planned: any ? "any open spot" : w.slot, watched: null, benchedIf: null };
     const spot = any ? "Util" : w.slot;

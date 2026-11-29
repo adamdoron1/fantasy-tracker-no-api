@@ -41,7 +41,7 @@ async function watchPoll() {
   try {
     const work = await api("/api/watch/poll");
     for (const f of work.fetches || []) {
-      const page = await download({ url: f.url });
+      const page = await downloadWhole(f.url);
       await api("/api/watch/page", { id: f.id, status: page.status, html: page.html, error: page.error || "" });
     }
     if (work.lineups?.length && !running) await refresh(null, { lineups: work.lineups, history: false });
@@ -52,12 +52,22 @@ async function watchPoll() {
   }
 }
 
-// Downloads the app page asks for right away (the Stat tracker tab's data), all at once; each goes to
-// the backend like a watcher check's page, then the page hears "fetched".
+// Downloads the app page asks for right away (the Stats tracker tab's team pages), 3 at a time with
+// the crawl's pauses; each goes to the backend like a watcher check's page, then the page hears "fetched".
+const FETCH_SLOTS = 3;
+
 async function fetchNow(port, items) {
-  await Promise.allSettled(items.map(async (f) => {
-    const page = await download({ url: f.url });
-    await api("/api/watch/page", { id: f.id, status: page.status, html: page.html, error: page.error || "" });
+  const queue = [...items];
+  await Promise.allSettled(Array.from({ length: FETCH_SLOTS }, async () => {
+    for (let f = queue.shift(); f; f = queue.shift()) {
+      try {
+        const page = await downloadWhole(f.url);
+        await api("/api/watch/page", { id: f.id, status: page.status, html: page.html, error: page.error || "" });
+      } catch {
+        // backend not running: the page's next update asks again
+      }
+      if (queue.length) await sleep(FAST_PAUSE_MS * (1 + Math.random()));
+    }
   }));
   send(port, { type: "fetched", ids: items.map((f) => f.id) });
 }
@@ -100,6 +110,17 @@ async function download(job) {
     return downloadOnce(job);
   }
   return page;
+}
+
+// Yahoo sometimes answers 200 and stops sending a page partway (when asked for many quickly): an HTML
+// page without its closing tag is asked for once more after a pause.
+const cutOff = (page) => !page.error && /<html/i.test(page.html.slice(0, 2000)) && !/<\/html>/i.test(page.html.slice(-5000));
+
+async function downloadWhole(url) {
+  const page = await download({ url });
+  if (!cutOff(page)) return page;
+  await sleep(3000);
+  return download({ url });
 }
 
 async function downloadOnce(job) {

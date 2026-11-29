@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from ftna import store, yahoo_pages as yp
+from ftna import stattracker, store, yahoo_pages as yp
 from ftna.config import SEASON_START
 
 ET = ZoneInfo("America/New_York")
@@ -24,7 +24,7 @@ ET = ZoneInfo("America/New_York")
 class Job:
     id: int
     url: str
-    kind: str  # home | settings | standings | team | lineup | matchup | lineup_read | lineup_submit | lineup_verify | chart | day_games
+    kind: str  # home | settings | standings | team | lineup | matchup | lineup_read | lineup_submit | lineup_verify | chart | day_games | teamlog
     league_id: str = ""
     team_id: str = ""
     date: str = ""
@@ -96,6 +96,11 @@ def plays_today(p: dict) -> bool:
     return bool(p.get("opponent")) and p.get("status") not in OUT_STATUSES
 
 
+class NoSpot(ValueError):
+    """No active spot the player can play is free (without benching someone who plays today): a watcher
+    keeps watching and tries again at its next check."""
+
+
 def place_player(form: dict, player_id: str, prefer: str | None = None, protected: list[str] | None = None,
                  reserve: list[str] | None = None) -> dict[str, str]:
     """Moves that put the player into an active spot he can play, as {player_id: slot}.
@@ -106,7 +111,7 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
     a move costs 1, benching a player without a game costs 3), then his preferred position.
     reserve: other players (on BN, waiting for their own watcher) to keep a spot open for, in priority
     order: as many of them as still fit, dropping the last first; nobody is moved for them now.
-    Raises ValueError if he can't be fitted without benching a player who plays today.
+    Raises NoSpot if he can't be fitted without benching a player who plays today.
     """
     by_id = {p["player_id"]: p for p in form["players"]}
     me = by_id[player_id]
@@ -162,7 +167,7 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
             break
     if assign is None:
         eligible = ", ".join(s for s in me.get("options") or [] if s not in INACTIVE_SLOTS)
-        raise ValueError(f"no spot for {me['name']}: every spot he can play ({eligible}) is held by a player "
+        raise NoSpot(f"no spot for {me['name']}: every spot he can play ({eligible}) is held by a player "
                          "with a game today or locked")
     moves = {}
     for (p, _), k in zip(base, assign):
@@ -372,6 +377,8 @@ class Crawl:
             self._on_chart(job, html)
         elif job.kind == "day_games":
             self._backfill[job.league_id]["games"].setdefault(job.date, {})[job.team_id] = yp.parse_day_games(html)
+        elif job.kind == "teamlog":
+            stattracker.save_teamlog(job.league_id, job.team_id, html)
 
     def _on_chart(self, job: Job, text: str) -> None:
         b = self._backfill[job.league_id]
@@ -529,6 +536,9 @@ class Crawl:
         elif job.watch:
             try:
                 job.moves = watch_moves(form, job.watch)
+            except NoSpot as e:
+                self._lineup_result(job, "no_spot", f"nothing sent to Yahoo: {e}")
+                return
             except ValueError as e:
                 self._lineup_result(job, "failed", f"nothing sent to Yahoo: {e}")
                 return
@@ -652,6 +662,10 @@ class Crawl:
         league["team_points"] = parsed["points"]
         store.save_league(league)
         store.save_standings_snapshot(league)  # the Trends tab's history
+        if "head" not in league.get("scoring_type", "").lower():
+            # The Stats tracker's starting point: each team's log, once a day before the first game.
+            for team_id in stattracker.wants_teamlogs(job.league_id):
+                self._add(yp.teamlog_url(job.league_id, team_id), "teamlog", league_id=job.league_id, team_id=team_id)
 
     def _on_team(self, job: Job, html: str) -> None:
         league = store.load_league(job.league_id)

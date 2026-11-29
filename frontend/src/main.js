@@ -18,12 +18,13 @@ import * as trends from "./views/trends.js";
 import * as stattracker from "./views/stattracker.js";
 import * as pricetrends from "./views/pricetrends.js";
 import * as availability from "./views/availability.js";
+import * as pricemath from "./views/pricemath.js";
 
 // main: the everyday tabs, on the left; the rest sit on the right under "Less interesting features".
 const VIEWS = [
   { id: "standings", label: "Standings", view: standings, main: true },
   { id: "trends", label: "Trends", view: trends, main: true },
-  { id: "stattracker", label: "Stats tracker", view: stattracker, main: true, global: true },
+  { id: "stattracker", label: "Stats tracker", view: stattracker, main: true },
   { id: "pricing", label: "Pricing", view: pricing, main: true },
   { id: "pricetrends", label: "Price trends", view: pricetrends, main: true, global: true },
   { id: "lineup", label: "Lineup", view: lineup, main: true },
@@ -35,6 +36,7 @@ const VIEWS = [
   { id: "pickups", label: "Pickups", view: pickups },
   { id: "schedule", label: "Schedule", view: schedule },
   { id: "matchup", label: "Matchup", view: matchup },
+  { id: "pricemath", label: "Price math", view: pricemath, global: true },
   { id: "weights", label: "Player weights", view: playerWeights, global: true },
   { id: "data", label: "NBA data", view: data, global: true },
 ];
@@ -106,7 +108,8 @@ function render() {
   } else {
     notice("");
   }
-  entry.view.render(el, { league: lg, leagueId: state.leagueId, refresh, hasExtension: () => state.hasExtension });
+  entry.view.render(el, { league: lg, leagueId: state.leagueId, refresh, hasExtension: () => state.hasExtension,
+    extension: extensionHello.then(Boolean) });
 }
 
 async function loadLeagues() {
@@ -209,6 +212,13 @@ onExtensionMessage(async (msg) => {
   }
 });
 
+// Ask for the extension before the first render: a tab that downloads at once (Stats tracker) waits for the answer
+// (ctx.extension) instead of deciding there's no extension and leaving its pages to the extension's 30 s poll.
+const extensionHello = detectExtension();
+// A late answer (its worker took long to wake) still counts for the rest of this page.
+onExtensionMessage((msg) => {
+  if (msg.type === "hello") state.hasExtension = true;
+});
 drawTabs();
 setupWeight(() => render()); // the projection weight is one saved setting: redraw the open tab with it
 await loadLeagues();
@@ -219,8 +229,8 @@ if ((await get("/api/data/status").catch(() => null))?.state === "running") {
   $("refresh-nba").disabled = true;
   pollNba();
 }
-const hello = await detectExtension();
-state.hasExtension = Boolean(hello);
+const hello = await extensionHello;
+state.hasExtension ||= Boolean(hello);
 if (!state.hasExtension) {
   notice(onThisComputer
     ? "Chrome extension not detected. Load the extension/ folder at chrome://extensions to refresh from Yahoo."

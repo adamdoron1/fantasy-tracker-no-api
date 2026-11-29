@@ -100,6 +100,11 @@ def team_url(league_id: str, team_id: str, date: str | None = None) -> str:
     return f"{YAHOO_BASE}/nba/{league_id}/{team_id}"
 
 
+def teamlog_url(league_id: str, team_id: str) -> str:
+    """A team's season log: every player's stats for this team (dropped ones too), with totals."""
+    return f"{YAHOO_BASE}/nba/{league_id}/{team_id}/teamlog"
+
+
 # Yahoo's ids for the NBA teams, as its Players page filter ("eteam=ET_14") uses them.
 NBA_TEAM_IDS = {
     "ATL": 1, "BOS": 2, "NOP": 3, "CHI": 4, "CLE": 5, "DAL": 6, "DEN": 7, "DET": 8, "GSW": 9, "HOU": 10,
@@ -355,34 +360,103 @@ def parse_roster(html: str) -> list[dict]:
 _INACTIVE_SLOTS = {"BN", "IL", "IL+", "NA"}
 
 
-def parse_day_games(html: str) -> int:
-    """Games a team got credit for on a past day's team page (its daily stats view): players in an
-    active slot with minutes. Raises ValueError if the page has no MIN column."""
+def _daily_rows(html: str) -> tuple[list[str], list[tuple[Tag, list[str]]]]:
+    """A team page's daily stats table: its header (without the "*" marks) and every other row's
+    cells lined up with it. Raises ValueError if the page has no MIN column."""
     def cells_of(tr: Tag) -> list[str]:  # one entry per column: a cell spanning two counts twice
         return [t for c in tr.find_all(["th", "td"]) for t in [_text(c)] * int(c.get("colspan") or 1)]
 
     for table in _soup(html).find_all("table"):
         for tr in table.find_all("tr"):
-            header = cells_of(tr)
-            if not any(h.rstrip("*") == "MIN" for h in header) or "Pos" not in header:
+            header = [h.rstrip("*") for h in cells_of(tr)]
+            if "MIN" not in header or "Pos" not in header:
                 continue
-            col = next(i for i, h in enumerate(header) if h.rstrip("*") == "MIN")
-            pos = header.index("Pos")
-            games = 0
+            col, pos = header.index("MIN"), header.index("Pos")
+            rows = []
             for row in table.find_all("tr"):
+                if row is tr:
+                    continue
                 cells = cells_of(row)
                 if len(cells) != len(header):
-                    # The columns after MIN line up from the right (other teams' pages add icon cells
-                    # before them), so read MIN counted from the end.
+                    # The columns from MIN on line up from the right (other teams' pages add icon cells
+                    # before them, the totals row has fewer), so read them counted from the end.
                     if len(cells) < len(header) - col:
                         continue
                     cells = cells[:pos + 1] + [""] * (col - pos - 1) + cells[len(cells) - (len(header) - col):]
-                if cells[pos] not in SLOTS or cells[pos] in _INACTIVE_SLOTS:
-                    continue
-                m = re.fullmatch(r"\d+(?::\d+)?", cells[col])
-                games += bool(m and int(cells[col].split(":")[0]) > 0)
-            return games
+                rows.append((row, cells))
+            return header, rows
     raise ValueError("no MIN column on the team page")
+
+
+def parse_day_games(html: str) -> int:
+    """Games a team got credit for on a past day's team page (its daily stats view): players in an
+    active slot with minutes. Raises ValueError if the page has no MIN column."""
+    header, rows = _daily_rows(html)
+    col, pos = header.index("MIN"), header.index("Pos")
+    games = 0
+    for _, cells in rows:
+        if cells[pos] not in SLOTS or cells[pos] in _INACTIVE_SLOTS:
+            continue
+        m = re.fullmatch(r"\d+(?::\d+)?", cells[col])
+        games += bool(m and int(cells[col].split(":")[0]) > 0)
+    return games
+
+
+# Daily stats columns -> the line's keys ("FGM/A" fills FGM and FGA).
+DAY_LINE = ["MIN", "FGM", "FGA", "FTM", "FTA", "3PTM", "PTS", "REB", "AST", "ST", "BLK", "TO"]
+_DAY_COLUMNS = {"MIN": "MIN", "FGM/A": "FG", "FTM/A": "FT", "3PTM": "3PTM", "PTS": "PTS", "REB": "REB",
+                "AST": "AST", "ST": "ST", "STL": "ST", "BLK": "BLK", "TO": "TO"}
+
+
+def _int(text: str) -> int:
+    m = re.match(r"-?\d+", text.replace(",", ""))
+    return int(m[0]) if m else 0  # "-": no game (yet)
+
+
+def _day_line(header: list[str], cells: list[str]) -> dict[str, int]:
+    line = dict.fromkeys(DAY_LINE, 0)
+    for i, h in enumerate(header):
+        key = _DAY_COLUMNS.get(h)
+        if key in ("FG", "FT"):
+            made, _, att = cells[i].partition("/")
+            line[f"{key}M"], line[f"{key}A"] = _int(made), _int(att)
+        elif key:
+            line[key] = _int(cells[i])  # MIN "27:30" counts as 27
+    return line
+
+
+def parse_team_day(html: str) -> dict:
+    """A team page's daily stats (team?date=...; live while games are on):
+    {"players": [{"name", "player_id", "slot", "line"}], "totals": line or None}, where a line is
+    {key: int for DAY_LINE} and "totals" is Yahoo's "Starting Lineup Totals" row (active spots only).
+    Raises ValueError if the page has no MIN column."""
+    header, rows = _daily_rows(html)
+    pos = header.index("Pos")
+    players, totals = [], None
+    for tr, cells in rows:
+        if any(c.startswith("Starting Lineup Totals") for c in cells):
+            totals = _day_line(header, cells)
+            continue
+        link = next((a for a in tr.find_all("a", href=True) if _PLAYER_LINK_RE.search(a["href"]) and _text(a)), None)
+        if link is None or cells[pos] not in SLOTS:
+            continue  # an empty spot
+        players.append({"name": _text(link), "player_id": _PLAYER_LINK_RE.search(link["href"])[1],
+                        "slot": cells[pos], "line": _day_line(header, cells)})
+    return {"players": players, "totals": totals}
+
+
+def parse_teamlog(html: str) -> dict[str, int]:
+    """A team log's Totals row: what the team has added up this season (players since dropped too),
+    the same numbers as the standings but with makes and attempts. {"GP", *DAY_LINE} (MIN is 0 there).
+    Raises ValueError if the page has no Totals row."""
+    for headers, rows in _tables(_soup(html)):
+        if "GP" not in headers or "FGM/A" not in headers:
+            continue
+        for tr in rows:
+            values = _row_values(headers, tr.find_all("td"))
+            if values.get("Name", "").startswith("Totals"):
+                return {"GP": _int(values.get("GP", "")), **_day_line(list(values), list(values.values()))}
+    raise ValueError("no Totals row on the team log")
 
 
 def lineup_edit_url(action: str) -> str:

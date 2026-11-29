@@ -183,6 +183,130 @@ def price_trends(league_id: str | None) -> dict:
     return {"days": cached["days"], "nteams": nteams, "my_team": my_team, "players": players}
 
 
+# Each pricing z column and the box score columns a single game gives it: counting stats directly,
+# percentages as (makes, attempts).
+_GAME_Z = {"p/g": "PTS", "3/g": "3PM", "r/g": "REB", "a/g": "AST", "s/g": "STL", "b/g": "BLK", "to/g": "TO",
+           "fg%": ("FGM", "FGA"), "ft%": ("FTM", "FTA")}
+_game_scale_cache: dict[tuple, dict] = {}
+
+
+def _game_scale(nteams: int) -> dict:
+    """How Actual $ turns stats into dollars, as straight lines a single game can go through.
+
+    Every category's z is linear in the stats: (x - mean) / std for counting stats, and for percentages
+    ((pct - pool pct) * attempts - mean) / std = a * makes + b * attempts + c. The coefficients are fitted
+    from the season's own z-scores (exact: a fit that doesn't reproduce them raises), and the dollars are
+    _extended's line through total z. A game's $ is then what a season of games just like it would be worth,
+    so a player's game $ average to his Actual $ (below $1 too, on the extended line)."""
+    games = stats_source._all_games()
+    key = (nteams, len(games), games["game_date"].max() if len(games) else "")
+    if key not in _game_scale_cache:
+        frame = stats_source.pricing_frame(None, 0, per_player=False)
+        prices = shared.pricing_manager.calculate_prices(frame, nteams=nteams, budget=200, use_iterative=True,
+                                                         n_sample=nteams * ROSTER_SIZE)
+        both = frame.merge(prices, on="Name", suffixes=("", "_z"))
+        cats = {}
+        for col, src in _GAME_Z.items():
+            z = both[f"{col}_z"].to_numpy(float)
+            if isinstance(src, tuple):
+                att = both[{"fg%": "fga/g", "ft%": "fta/g"}[col]].to_numpy(float)
+                x = np.column_stack([both[col].to_numpy(float) * att, att, np.ones(len(both))])
+            else:
+                x = np.column_stack([both[col].to_numpy(float), np.ones(len(both))])
+            coef, *_ = np.linalg.lstsq(x, z, rcond=None)
+            worst = float(np.abs(x @ coef - z).max())
+            if worst > 1e-6:
+                raise ValueError(f"The {col} z-scores aren't a straight line in the stats (off by {worst:.2g})")
+            cats[col] = [float(c) for c in coef]
+        pool = prices.nlargest(nteams * ROSTER_SIZE, "Total_Z")
+        pool_stats = frame[frame["Name"].isin(pool["Name"])]
+        _game_scale_cache[key] = {
+            "cats": cats, "line": _price_line(prices), "pool_size": len(pool),
+            "converged": bool(prices.attrs.get("converged", True)),
+            "corr": pool[list(_GAME_Z)].corr().to_numpy().tolist(),
+            "attempts": {"fg%": float(pool_stats["fga/g"].mean()), "ft%": float(pool_stats["fta/g"].mean())}}
+    return _game_scale_cache[key]
+
+
+def game_log(player_key: str, league_id: str | None) -> dict:
+    """Price trends tab: one player's games, each with its z per category, total z, and $ (what a season
+    of games like it would be worth, on Actual $'s scale: _game_scale)."""
+    lg = _load_league(league_id) if league_id else None
+    nteams = len((lg or {}).get("teams", {})) or 12
+    games = stats_source._all_games()
+    mine = games[games["name"].map(_normalize_name) == player_key].sort_values("game_date", ascending=False)
+    if mine.empty:
+        raise KeyError(f"No box scores for {player_key}")
+    scale = _game_scale(nteams)
+    slope, intercept = scale["line"]
+    rows = []
+    for g in mine.to_dict("records"):
+        z = {}
+        for col, src in _GAME_Z.items():
+            c = scale["cats"][col]
+            z[col] = c[0] * g[src[0]] + c[1] * g[src[1]] + c[2] if isinstance(src, tuple) else c[0] * g[src] + c[1]
+        total = sum(z.values())
+        rows.append({"date": g["game_date"], "MIN": round(float(g["min"]), 1),
+                     **{k: int(g[k]) for k in ("PTS", "REB", "AST", "STL", "BLK", "3PM", "TO", "FGM", "FGA", "FTM", "FTA")},
+                     "z": {k: round(float(v), 2) for k, v in z.items()}, "Z": round(float(total), 2),
+                     "price": round(float(slope * total + intercept), 1)})
+    return {"name": mine["name"].iloc[0], "nteams": nteams, "dollars_per_z": round(float(slope), 2),
+            "average": round(sum(r["price"] for r in rows) / len(rows), 1), "games": rows}
+
+
+_CAT_LABEL = {"p/g": "PTS", "3/g": "3PM", "r/g": "REB", "a/g": "AST", "s/g": "STL", "b/g": "BLK", "to/g": "TO",
+              "fg%": "FG%", "ft%": "FT%"}
+
+
+def price_math(league_id: str | None) -> dict:
+    """Price math tab: what Actual $ is built from. Per category the pool's mean and std (read back from
+    _game_scale's exact lines: z = (x - mean) / std, so the coefficient of x is 1 / std; for percentages
+    z = (makes - pool% * attempts - mean) / std), the correlation of the pool's z-scores between categories,
+    and the z and $ that one event adds to a game's line (the game log's scale), alone and with what it brings
+    along (a made 3 is also 3 points and a made FG)."""
+    lg = _load_league(league_id) if league_id else None
+    nteams = len((lg or {}).get("teams", {})) or 12
+    scale = _game_scale(nteams)
+    cats, (slope, intercept) = scale["cats"], scale["line"]
+    categories = []
+    for col, c in cats.items():
+        row = {"key": col, "label": _CAT_LABEL[col], "per_unit_z": c[0]}
+        if col in ("fg%", "ft%"):
+            row |= {"pool_pct": -c[1] / c[0], "mean": -c[2] / c[0], "std": 1 / c[0],
+                    "pool_attempts": scale["attempts"][col]}
+        else:
+            row |= {"mean": -c[1] / c[0], "std": 1 / abs(c[0])}
+        categories.append(row)
+    unit = {col: c[0] for col, c in cats.items()}
+    made = {p: cats[p][0] + cats[p][1] for p in ("fg%", "ft%")}
+    miss = {p: cats[p][1] for p in ("fg%", "ft%")}
+
+    def event(name: str, own: dict[str, float], full: dict[str, float]) -> dict:
+        return {"event": name, "own": own, "own_z": sum(own.values()), "full": full, "full_z": sum(full.values()),
+                "own_price": slope * sum(own.values()), "full_price": slope * sum(full.values())}
+
+    events = [
+        event("Point", {"p/g": unit["p/g"]}, {"p/g": unit["p/g"]}),
+        event("3-pointer made", {"3/g": unit["3/g"]},
+              {"p/g": 3 * unit["p/g"], "3/g": unit["3/g"], "fg%": made["fg%"]}),
+        event("2-pointer made", {"fg%": made["fg%"]}, {"p/g": 2 * unit["p/g"], "fg%": made["fg%"]}),
+        event("FG made", {"fg%": made["fg%"]}, {"fg%": made["fg%"]}),
+        event("FG missed", {"fg%": miss["fg%"]}, {"fg%": miss["fg%"]}),
+        event("FT made", {"ft%": made["ft%"]}, {"p/g": unit["p/g"], "ft%": made["ft%"]}),
+        event("FT missed", {"ft%": miss["ft%"]}, {"ft%": miss["ft%"]}),
+        *(event(name, {col: unit[col]}, {col: unit[col]})
+          for name, col in (("Rebound", "r/g"), ("Assist", "a/g"), ("Steal", "s/g"), ("Block", "b/g"),
+                            ("Turnover", "to/g"))),
+    ]
+    # A game of zeros (0 points, ..., 0/0 FG and FT): each category's z is its line's constant term.
+    zero = {col: c[-1] for col, c in cats.items()}
+    zero_game = {"z": zero, "Z": sum(zero.values()), "price": slope * sum(zero.values()) + intercept}
+    labels = [_CAT_LABEL[c] for c in _GAME_Z]
+    return {"nteams": nteams, "zero_game": zero_game, "pool_size": scale["pool_size"], "converged": scale["converged"],
+            "dollars_per_z": slope, "categories": categories, "events": events,
+            "labels": dict(zip(_GAME_Z, labels)), "corr": {"labels": labels, "matrix": scale["corr"]}}
+
+
 def availability() -> dict:
     """Rare free agents tab: players on a roster in at least one league and free in at least one other, with the
     leagues on each side, his Actual $ and Blend $, ranked by how many leagues roster him."""
@@ -312,6 +436,7 @@ def clear_caches() -> None:
     _games_cache.clear()
     _lineup_price_cache.clear()
     _trend_cache.clear()
+    _game_scale_cache.clear()
 
 
 def _player_data(end_date: str, num_teams: int, weight: float | None = None) -> tuple:
@@ -645,9 +770,16 @@ def _extended(prices: pd.DataFrame) -> dict[str, float]:
     """Prices by normalized name, with everyone at $1 or less moved onto the line the players above
     $1 follow (price is linear in total z there), so they go under $1 and negative."""
     above = prices["Price"] > 1
-    slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
+    slope, intercept = _price_line(prices)
     price = np.where(above, prices["Price"], slope * prices["Total_Z"] + intercept)
     return {_normalize_name(n): round(float(v), 1) for n, v in zip(prices["Name"], price)}
+
+
+def _price_line(prices: pd.DataFrame) -> tuple[float, float]:
+    """(slope, intercept) of price over total z among the players above $1 (prices are linear there)."""
+    above = prices["Price"] > 1
+    slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
+    return float(slope), float(intercept)
 
 
 # --- per-player projection weights --------------------------------------------
@@ -1085,7 +1217,7 @@ def balance_plans(date: str | None) -> dict:
             wanted = _ris_watchers(lg, team_id, date, players, reserved, bench_if_not)
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
-                                                    "trigger", "trigger_name", "state", "auto")}
+                                                    "trigger", "trigger_name", "also", "state", "auto")}
                              for w in watch.for_lineup(lg["league_id"], date)]
         entry["players"] = []
         for p in players:
