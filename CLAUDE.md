@@ -32,6 +32,7 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (full season / past week / 2 weeks / month / last N games / date range) and "only games with X+ minutes" go to
   `/api/pricing` as `span` → `stats_source.span_stats` (box scores are stored per game in DuckDB `boxscores` and
   averaged on the fly). Both Blend $ and Actual $ use it; other tabs always use the full season.
+- Team z tab: mean z per category per roster, plain (every player alike, default) or weighted by games (toggle, `ftna.teamzMean`).
 - Standings: clicking a team name opens its roster's prices (`/api/league/{id}/team-prices`, `services.team_prices`:
   Actual $, and Punt $ = Actual $ under my punt for my team). Pricing Filters: "Teams" picks fantasy teams (and/or Free agent),
   client-side on Owner, remembered per league (`ftna.pricingTeams.<league>`).

@@ -245,11 +245,15 @@ def test_team_z_is_games_weighted_and_skips_ignored_and_unknown_players(pool: No
     w0, w50 = 4, 3
     expected = (z.loc[key(0), "p/g"] * w0 + z.loc[key(50), "p/g"] * w50) / (w0 + w50)
     assert mine["mean_z"]["PTS"] == pytest.approx(expected, abs=0.006)
+    plain = (round(z.loc[key(0), "p/g"], 2) + round(z.loc[key(50), "p/g"], 2)) / 2  # every player alike
+    assert mine["plain_z"]["PTS"] == pytest.approx(plain, abs=0.006)
+    assert mine["plain_total"] == pytest.approx(sum(mine["plain_z"].values()), abs=0.02)
     assert (mine["rated"], mine["roster_size"]) == (2, 3)
     assert next(p for p in mine["players"] if p["name"] == "Nobody Known")["z"] is None
     other = next(t for t in out["teams"] if not t["mine"])
     assert other["rated"] == 1  # player 120 ignored
     assert other["mean_z"]["PTS"] == pytest.approx(round(z.loc[key(100), "p/g"], 2), abs=0.006)
+    assert other["plain_z"] == other["mean_z"]  # one player: both means are his z
     assert out["teams"][0]["total"] >= out["teams"][1]["total"]
     with pytest.raises(KeyError):
         services.team_z("nope", [])

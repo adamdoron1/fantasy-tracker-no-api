@@ -987,7 +987,8 @@ def _player_z(num_teams: int) -> pd.DataFrame:
 
 
 def team_z(league_id: str, ignore: list[str]) -> dict:
-    """Games-weighted mean z per category for every team, leaving out ignored players.
+    """Mean z per category for every team, leaving out ignored players: weighted by games played
+    (mean_z, total) and plain, every counted player alike (plain_z, plain_total).
 
     Players without stats are skipped rather than counted as zero, which would
     drag every category toward the league mean.
@@ -1012,18 +1013,22 @@ def team_z(league_id: str, ignore: list[str]) -> dict:
             })
         counted = [p for p in players if p["z"] and not p["ignored"]]
         weights = [max(p["games"] or 0.0, 0.0) for p in counted]
-        mean = {}
+        mean, plain = {}, {}
         for label, _ in Z_CATS:
             if counted and sum(weights) > 0:
                 mean[label] = round(sum(p["z"][label] * w for p, w in zip(counted, weights)) / sum(weights), 2)
             else:
                 mean[label] = None
+            plain[label] = round(sum(p["z"][label] for p in counted) / len(counted), 2) if counted else None
         values = [v for v in mean.values() if v is not None]
+        plain_values = [v for v in plain.values() if v is not None]
         out.append({
             "name": team.get("name", team_id),
             "mine": team_id == data.get("my_team_id"),
             "mean_z": mean,
             "total": round(sum(values), 2) if values else None,
+            "plain_z": plain,
+            "plain_total": round(sum(plain_values), 2) if plain_values else None,
             "rated": len(counted),
             "roster_size": len(players),
             "players": players,

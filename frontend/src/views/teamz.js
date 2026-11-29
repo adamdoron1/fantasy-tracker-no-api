@@ -27,8 +27,26 @@ function saveIgnored(leagueId, names) {
   }
 }
 
+// "plain": every counted player alike; "games": weighted by games played. Remembered.
+function getMean() {
+  try {
+    return localStorage.getItem("ftna.teamzMean") === "games" ? "games" : "plain";
+  } catch {
+    return "plain";
+  }
+}
+
+function setMean(v) {
+  try {
+    localStorage.setItem("ftna.teamzMean", v);
+  } catch {
+    // private window: the choice just won't be remembered
+  }
+}
+
 export async function render(el, { leagueId }) {
   let ignored = loadIgnored(leagueId);
+  let mean = getMean();
   let openTeam = null;
 
   async function draw() {
@@ -72,11 +90,18 @@ export async function render(el, { leagueId }) {
       style: (r) => (dim?.(r) ? "opacity: 0.4" : zStyle(r[`z_${c}`])),
     }));
 
+    const plainMean = mean === "plain";
+    const rows = data.teams.map((t) => ({ ...t, ...flat(plainMean ? t.plain_z : t.mean_z),
+      sum: plainMean ? t.plain_total : t.total }));
+    rows.sort((a, b) => (b.sum ?? -Infinity) - (a.sum ?? -Infinity));
+    const meanToggle = h("div", { class: "segmented" },
+      [["plain", "Plain mean"], ["games", "Weighted by games"]].map(([v, label]) =>
+        h("button", { class: v === mean ? "active" : "", onclick: () => { mean = v; setMean(v); draw(); } }, label)));
     const teamTable = table(
-      data.teams.map((t) => ({ ...t, ...flat(t.mean_z) })),
+      rows,
       [
         { key: "name", label: "Team" },
-        { key: "total", label: "Sum", fmt: fmtZ, cls: "num strong" },
+        { key: "sum", label: "Sum", fmt: fmtZ, cls: "num strong" },
         ...zColumns(),
         { key: "rated", label: "Counted", cls: "num", render: (t) => `${t.rated} / ${t.roster_size}` },
       ],
@@ -107,7 +132,10 @@ export async function render(el, { leagueId }) {
     el.replaceChildren(
       h("div", { class: "view-head" }, h("h2", {}, "Team z-scores")),
       h("p", { class: "muted small" },
-        `Mean z per category over each roster, weighted by ${data.weights}. TO is flipped so higher is always better. Click a team to see its players.`),
+        (plainMean ? "Mean z per category over each roster's players, every player counting the same."
+          : `Mean z per category over each roster, weighted by ${data.weights}.`)
+        + " TO is flipped so higher is always better. Click a team to see its players."),
+      h("div", { class: "controls" }, meanToggle),
       ignoreBox,
       teamTable,
       detail,
