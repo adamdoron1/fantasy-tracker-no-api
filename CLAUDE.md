@@ -64,10 +64,19 @@ extension (the Yahoo API is closed). See README.md for the flow.
   back to watching and tries again once its conditions hold at a later check, until its deadline) over the unlocked active spots: players with a game keep an active spot (may
   move), players without one may be benched, fewest changes win; other pending ANY watchers' players (`reserve`, by
   priority) get room kept where possible. ANY watchers never clash over a spot.
+  Archive: a watcher that ends (`watch.FINAL`: done/failed/skipped/expired; `_finish` stamps `ended`) shows in the tab's
+  Archive table and `_tick` removes it `ARCHIVE_H` (24) hours later (`_purge_archive`; ended ones without a stamp get one then).
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend
   (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
   starters whose status turns Out between two checks (game not started) go to BN (`crawl.bench_out_moves`).
+  With a league's IL swap on (`il_pick[league]` in autobench.json: `{"player_id": ""}` = any healthy IL player, or one; none = off; `/api/autobench/il-pick`): the same run goes on in steps, each POSTed and verified before
+  the next is worked out from Yahoo's confirmed lineup (`Crawl._il_step`, the watch dict carries `step`/`placing`/`notes`):
+  1. bench; 2. `crawl.il_swap_moves`: the Out player into the IL/IL+ spot of a player there who isn't Out and has a game
+  still to start, who goes to BN (Yahoo only accepts the swap when the one leaving IL goes somewhere he's allowed);
+  3. `place_player` for each who left IL (NoSpot: he stays on BN). With the swap on, a BN player turning Out triggers too
+  when such a swap is possible. With one player picked the watch dict gets `il_back`/`il_back_name`; the list offered is
+  `watch._il_players` (latest lineup read, else the league's roster). The old all-leagues `il_swap` switch is migrated on load.
   Checks never end a league's day early (a lineup set later can put a player with a game in): they run from
   `AB_HOURS_BEFORE` before the first game until the day's last game starts (`_ab_window`).
 - Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,

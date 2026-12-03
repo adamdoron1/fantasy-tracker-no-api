@@ -183,6 +183,19 @@ def set_autobench(body: AutobenchBody):
     return watch.set_autobench(body.enabled, body.every_min, body.excluded)
 
 
+class IlPickBody(BaseModel):
+    league_id: str
+    swap: bool  # bench, then swap in an IL player and roster him (3 steps)
+    player_id: str = ""  # the IL player to bring back; "" = any healthy one
+    name: str = ""
+
+
+@app.post("/api/autobench/il-pick")
+def set_il_pick(body: IlPickBody):
+    """A league's auto-bench IL swap: off, or the IL player it brings back."""
+    return watch.set_il_pick(body.league_id, body.swap, body.player_id, body.name)
+
+
 @app.post("/api/watch/poll")
 def watch_poll():
     """The extension's 30-second poll: pages to check and lineup changes to make."""

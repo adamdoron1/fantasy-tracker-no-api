@@ -271,6 +271,14 @@ def test_watcher_list_and_management(client, monkeypatch):
     assert (reorder, remove, clear_past) == ([("w1", -1)], [("w1",)], [()])
 
 
+def test_autobench_il_pick(client, monkeypatch):
+    calls = recorder(monkeypatch, watch, "set_il_pick", {"enabled": True})
+    client.post("/api/autobench/il-pick", json={"league_id": "9", "swap": True, "player_id": "55", "name": "A B"})
+    client.post("/api/autobench/il-pick", json={"league_id": "9", "swap": False})
+    assert calls == [("9", True, "55", "A B"), ("9", False, "", "")]
+    assert client.post("/api/autobench/il-pick", json={"league_id": "9"}).status_code == 422
+
+
 def test_autobench_settings(client, monkeypatch):
     calls = recorder(monkeypatch, watch, "set_autobench", {"enabled": True})
     assert client.post("/api/autobench", json={"enabled": True, "excluded": ["9"]}).json() == {"enabled": True}

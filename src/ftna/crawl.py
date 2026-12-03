@@ -10,7 +10,7 @@ import threading
 import time
 from collections import deque
 from urllib.parse import urlencode
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -186,6 +186,30 @@ def bench_out_moves(form: dict, only: list[str] | None = None) -> dict[str, str]
             and p.get("status") in OUT_STATUSES and (only is None or p["player_id"] in only)}
 
 
+IL_SLOTS = ("IL", "IL+")
+
+
+def il_swap_moves(form: dict, only: list[str], back: list[str] | None = None) -> dict[str, str]:
+    """Auto-bench's IL swap, step 2: each of ``only`` who is on BN and Out takes the IL spot of a healthy IL
+    player with a game today still to start, who goes to BN (every player can go there). Pairs are made in
+    roster order, each Out player into an IL spot his dropdown offers. ``back``: only these IL players
+    (the one picked for the league); None = any."""
+    back_ids = back
+    outs = [p for p in form["players"] if p["player_id"] in only and p["slot"] == "BN" and not p["locked"]
+            and p.get("status") in OUT_STATUSES]
+    moves: dict[str, str] = {}
+    for back in form["players"]:
+        if back["slot"] not in IL_SLOTS or back["locked"] or not plays_today(back) or "BN" not in back["options"]:
+            continue
+        if back_ids is not None and back["player_id"] not in back_ids:
+            continue
+        out = next((p for p in outs if p["player_id"] not in moves and back["slot"] in p["options"]), None)
+        if out is not None:
+            moves[out["player_id"]] = back["slot"]
+            moves[back["player_id"]] = "BN"
+    return moves
+
+
 @dataclass
 class CrawlState:
     state: str = "idle"  # idle | running | done | failed
@@ -317,7 +341,8 @@ class Crawl:
                 if error:
                     self.status.warnings.append(f"Sending the lineup: {error}")
                 self._add(yp.team_url(job.league_id, job.team_id, job.date or None), "lineup_verify",
-                          league_id=job.league_id, team_id=job.team_id, date=job.date, moves=job.moves)
+                          league_id=job.league_id, team_id=job.team_id, date=job.date, moves=job.moves,
+                          watch=job.watch)
             elif http_status in _PUSHBACK and job.method == "GET" and job.tries == 0:
                 if not self.status.slow:
                     self.status.slow = True
@@ -530,6 +555,9 @@ class Crawl:
         }
         if job.watch and job.watch.get("bench_out"):
             job.moves = bench_out_moves(form, job.watch.get("only") or [])
+            if not job.moves and job.watch.get("il_swap"):  # nobody to bench (e.g. he was on BN): on to the swap
+                self._il_step(job, form)
+                return
             if not job.moves:
                 self._lineup_result(job, "read", "nobody to bench any more (status changed back, or moved already)")
                 return
@@ -548,25 +576,65 @@ class Crawl:
         if not job.moves:
             self._lineup_result(job, "read", f"read lineup for {form['date']}")
             return
+        self._submit(job, form, job.moves, job.watch)
+
+    def _submit(self, job: Job, form: dict, moves: dict[str, str], watch: dict | None) -> None:
         try:
-            body = yp.lineup_body(form, job.moves)
+            body = yp.lineup_body(form, moves)
         except ValueError as e:
-            self._lineup_result(job, "failed", f"nothing sent to Yahoo: {e}")
+            self._lineup_result(job, "failed", _with_notes(watch, f"nothing sent to Yahoo: {e}"))
             return
         self.status.message = "Sending lineups to Yahoo"
         self._add(yp.lineup_edit_url(form["action"]), "lineup_submit", league_id=job.league_id,
                   team_id=job.team_id, date=form["date"], method="POST",
-                  body=urlencode([tuple(f) for f in body]), moves=job.moves)
+                  body=urlencode([tuple(f) for f in body]), moves=moves, watch=watch)
+
+    def _il_step(self, job: Job, form: dict) -> None:
+        """Auto-bench's IL swap, one step at a time on the lineup as Yahoo last showed it (each step is
+        sent and checked before the next): after benching (step 1) the Out player swaps with a healthy IL
+        player (step 2: Yahoo only takes him into IL if the one leaving goes where he's allowed, and BN
+        always is); then each player who left IL goes into an active spot (step 3, like "any open spot")."""
+        w = job.watch
+        notes = list(w.get("notes", []))
+        if w.get("step", "bench") == "bench":
+            moves = il_swap_moves(form, w.get("only") or [], w.get("il_back"))
+            if not moves:
+                notes.append(f"{w['il_back_name']} isn't in IL healthy with a game still to start: no swap" if w.get("il_back")
+                             else "no healthy IL player with a game still to start to swap in")
+                self._il_finish(job, w, notes)
+                return
+            nxt = {**w, "step": "swap", "placing": [pid for pid, slot in moves.items() if slot == "BN"]}
+        else:
+            placing = list(w.get("placing", []))
+            moves = {}
+            while placing and not moves:
+                pid = placing.pop(0)
+                try:
+                    moves = place_player(form, pid)
+                except NoSpot as e:
+                    notes.append(f"{e}; he stays on BN")
+            if not moves:
+                self._il_finish(job, w, notes)
+                return
+            nxt = {**w, "step": "place", "placing": placing}
+        self._submit(job, form, moves, {**nxt, "notes": notes})
+
+    def _il_finish(self, job: Job, w: dict, notes: list[str]) -> None:
+        if w.get("changed"):
+            self._lineup_result(job, "changed", " · ".join(notes))
+        else:
+            self._lineup_result(job, "read", " · ".join(["nobody to bench any more", *notes]))
 
     def _on_lineup_result(self, job: Job, html: str) -> None:
         form = yp.parse_lineup_form(html)
         if form is None:
             if job.kind == "lineup_verify":
-                self._lineup_result(job, "failed", "sent, but couldn't read the lineup back to check it; "
-                                                   "look at your team on Yahoo")
+                self._lineup_result(job, "failed", _with_notes(job.watch, "sent, but couldn't read the lineup back "
+                                                                          "to check it; look at your team on Yahoo"))
             else:  # Yahoo answered with some other page; read the team page to check
                 self._add(yp.team_url(job.league_id, job.team_id, job.date or None), "lineup_verify",
-                          league_id=job.league_id, team_id=job.team_id, date=job.date, moves=job.moves)
+                          league_id=job.league_id, team_id=job.team_id, date=job.date, moves=job.moves,
+                          watch=job.watch)
             return
         self.lineups[(job.league_id, job.team_id)] = form
         self.day_reads[(job.league_id, job.team_id, form["date"])] = {
@@ -576,8 +644,12 @@ class Crawl:
         wrong = [f"{slots.get(pid, (pid, '?'))[0]} is in {slots.get(pid, (pid, '?'))[1]}, not {slot}"
                  for pid, slot in job.moves.items() if slots.get(pid, ("", ""))[1] != slot]
         if wrong:
-            self._lineup_result(job, "failed", "Yahoo didn't apply the change: " + "; ".join(wrong)
-                                + " (see data/raw/lineup_*.html)")
+            self._lineup_result(job, "failed", _with_notes(job.watch, "Yahoo didn't apply the change: " + "; ".join(wrong)
+                                + " (see data/raw/lineup_*.html)"))
+        elif job.watch and job.watch.get("il_swap"):  # auto-bench with the IL swap: on to its next step
+            moved = ", ".join(f"{slots[pid][0]} → {slot}" for pid, slot in job.moves.items())
+            done = {**job.watch, "changed": True, "notes": [*job.watch.get("notes", []), f"{form['date']}: {moved}"]}
+            self._il_step(replace(job, watch=done), form)
         else:
             moved = ", ".join(f"{slots[pid][0]} → {slot}" for pid, slot in job.moves.items())
             self._lineup_result(job, "changed", f"lineup changed for {form['date']}: {moved}")
@@ -700,6 +772,11 @@ class Crawl:
             for d in _missing_lineup_dates(job.league_id, job.team_id):
                 self._add(yp.team_url(job.league_id, job.team_id, d), "lineup",
                           league_id=job.league_id, team_id=job.team_id, date=d)
+
+
+def _with_notes(watch: dict | None, message: str) -> str:
+    """A lineup result's message after the steps already made (auto-bench's IL swap)."""
+    return " · ".join([*(watch or {}).get("notes", []), message])
 
 
 def _missing_lineup_dates(league_id: str, team_id: str) -> list[str]:

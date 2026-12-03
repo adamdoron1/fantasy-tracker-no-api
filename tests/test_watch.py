@@ -415,6 +415,21 @@ def test_watcher_expires_at_its_deadline_and_a_triggered_one_fails():
     assert by_id("t")["state"] == "failed" and "before the extension made the change" in by_id("t")["log"][-1]
 
 
+def test_ended_watchers_are_archived_and_removed_after_24_hours():
+    watch._load().extend([stored("w", "watching", 1), stored("t", "triggered", 2, player_id="p2"),
+                          stored("old", "done", 3, player_id="p3")])  # ended before the archive existed
+    _clock.now = et(19)
+    watch._tick()
+    assert by_id("w")["ended"] == by_id("t")["ended"] == by_id("old")["ended"] == et(19).isoformat(timespec="seconds")
+    _clock.advance(24 * 3600 - 60)
+    watch._tick()
+    assert {w["id"] for w in watch.watchers()} == {"w", "t", "old"}
+    watch._load().append(stored("new", "watching", 1, date="2026-11-27"))
+    _clock.advance(120)
+    watch._tick()
+    assert [w["id"] for w in watch.watchers()] == ["new"]
+
+
 def test_expiry_names_the_benched_players_game_when_it_set_the_deadline():
     watch._load().append(stored("w", "watching", 1, bench_id="b", bench_name="Jalen Brunson",
                                 game_start=et(22).isoformat(), deadline=et(19).isoformat()))
@@ -824,7 +839,7 @@ def test_auto_bench_benches_a_starter_who_turns_out_between_checks():
     assert watch.crawl.lineups[(LEAGUE, TEAM)]["date"] == TODAY
     run = watch.poll()["lineups"]
     assert run == [{"league_id": LEAGUE, "team_id": TEAM, "date": TODAY,
-                    "watch": {"bench_out": True, "only": ["6044"]}}]
+                    "watch": {"bench_out": True, "only": ["6044"], "il_swap": False}}]
     assert watch._ab_load()["leagues"][LEAGUE]["state"] == "sending"
     assert json.loads(watch.AB_PATH.read_text(encoding="utf-8"))["leagues"][LEAGUE]["state"] == "sending"
 
@@ -1015,3 +1030,89 @@ def test_add_keeps_only_the_condition_fields_and_drops_an_empty_list():
     first, second = saved()
     assert first["also"] == also(("Joel Embiid", "PHI", "out"))
     assert "also" not in second
+
+
+def il_check(hart: str, with_il: bool = True) -> dict:
+    """An auto-bench check where Josh Hart (BN, IL-eligible) has the given status, and (with_il) Mitchell
+    Robinson sits in IL, healthy, with a game."""
+    html = fixture_text("watch_team_page.html").replace(
+        '<span class="ysf-player-status F-injury">O</span> <span>NYK - SG,SF</span>',
+        (f'<span class="ysf-player-status F-injury">{hart}</span> ' if hart else "") + "<span>NYK - SG,SF</span>").replace(
+        '<option value="SF">SF</option></select>', '<option value="SF">SF</option><option value="IL">IL</option></select>')
+    if with_il:
+        html = html.replace("</tbody>", '<tr><td>IL</td><td class="player"><a href="https://sports.yahoo.com/nba/players/'
+                            '5700">Mitchell Robinson</a> <span>NYK - C</span></td><td>vs BOS</td><td><select name="5700">'
+                            '<option value="IL" selected="selected">IL</option><option value="BN">BN</option>'
+                            '<option value="C">C</option></select></td></tr></tbody>')
+    watch.page(f"ab-{LEAGUE}", 200, html)
+    return watch._ab_load()["leagues"][LEAGUE]
+
+
+def test_auto_bench_with_the_il_swap_also_acts_on_a_bench_player_turning_out():
+    save_league()
+    watch.set_il_pick(LEAGUE, True)  # any healthy IL player
+    il_check("")
+    st = il_check("O")
+    assert st["state"] == "triggered" and st["pending"] == ["5843"]
+    assert "swapping in a healthy IL player" in st["log"][-1]
+    (run,) = watch.poll()["lineups"]
+    assert run["watch"] == {"bench_out": True, "only": ["5843"], "il_swap": True}
+
+
+def test_auto_bench_bench_player_turning_out_is_left_alone_without_the_swap_or_a_healthy_il_player():
+    save_league()
+    il_check("")
+    assert il_check("O")["state"] == "idle"  # IL swap off
+    watch.set_il_pick(LEAGUE, True)
+    watch._ab_league(LEAGUE)["seen"] = {}
+    il_check("", with_il=False)
+    assert il_check("O", with_il=False)["state"] == "idle"  # nobody healthy in IL
+
+
+def test_il_swap_is_set_per_league():
+    save_league()
+    store.save_league({"league_id": "2002", "name": "Other", "my_team_id": "5", "teams": {}})
+    leagues = {lg["league_id"]: lg for lg in watch.set_il_pick(LEAGUE, True)["leagues"]}
+    assert leagues[LEAGUE]["il_pick"] == {"player_id": "", "name": ""} and leagues["2002"]["il_pick"] is None
+    assert json.loads(watch.AB_PATH.read_text(encoding="utf-8"))["il_pick"] == {LEAGUE: {"player_id": "", "name": ""}}
+    watch._ab_league("2002")
+    run = lambda lid: watch._il_back(watch._ab_load(), lid)  # noqa: E731
+    assert run(LEAGUE) == {} and run("2002") == {}  # any: no player named
+    watch.set_il_pick(LEAGUE, False)
+    assert watch.autobench()["leagues"][0]["il_pick"] is None
+
+
+def test_the_old_all_leagues_il_switch_turns_into_any_healthy_player_per_league(data_dir: Path):
+    watch.AB_PATH.write_text(json.dumps({"enabled": True, "il_swap": True, "leagues": {"7": {"state": "idle"}}}))
+    watch._ab = None
+    ab = watch._ab_load()
+    assert "il_swap" not in ab and ab["il_pick"] == {"7": {"player_id": "", "name": ""}}
+    watch.AB_PATH.write_text(json.dumps({"il_swap": False, "il_pick": {"8": {"player_id": "9", "name": "N"}}, "leagues": {"7": {}}}))
+    watch._ab = None
+    assert watch._ab_load()["il_pick"] == {"8": {"player_id": "9", "name": "N"}}  # a pick made before: it's on now
+
+
+def test_auto_bench_il_pick_limits_the_swap_to_that_player():
+    save_league()
+    watch.set_il_pick(LEAGUE, True, "9999", "Somebody Else")  # not the one in IL: no swap possible, BN player left alone
+    il_check("")
+    assert il_check("O")["state"] == "idle"
+    watch.set_il_pick(LEAGUE, True, "5700", "Mitchell Robinson")
+    watch._ab_league(LEAGUE)["seen"] = {}
+    il_check("")
+    assert il_check("O")["state"] == "triggered"
+    (run,) = watch.poll()["lineups"]
+    assert run["watch"] == {"bench_out": True, "only": ["5843"], "il_swap": True,
+                            "il_back": ["5700"], "il_back_name": "Mitchell Robinson"}
+    league = watch.autobench()["leagues"][0]
+    assert league["il_pick"] == {"player_id": "5700", "name": "Mitchell Robinson"}
+    assert league["il_players"] == [{"player_id": "5700", "name": "Mitchell Robinson", "slot": "IL", "status": ""}]
+    watch.set_il_pick(LEAGUE, False)
+    assert watch.autobench()["leagues"][0]["il_pick"] is None
+
+
+def test_il_players_come_from_the_league_roster_before_any_lineup_read():
+    store.save_league({"league_id": LEAGUE, "name": "Test League", "my_team_id": TEAM, "teams": {TEAM: {"roster": [
+        {"player_id": "1", "name": "In IL", "selected_position": "IL", "status": "O"},
+        {"player_id": "2", "name": "Starter", "selected_position": "PG", "status": ""}]}}})
+    assert watch._il_players(LEAGUE) == [{"player_id": "1", "name": "In IL", "slot": "IL", "status": "O"}]

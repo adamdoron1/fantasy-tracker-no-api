@@ -21,6 +21,8 @@ const TRIGGERS = [
 ];
 const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_starting: "isn't starting (verified)", starts: "is starting (verified)" };
 const MAX_CONDITIONS = 5;
+const FINAL = new Set(["done", "failed", "skipped", "expired"]); // ended: in the archive, removed 24 h later
+const ARCHIVE_H = 24;
 // A watcher's conditions: its own trigger fields, then "also" (all must hold).
 const conditionsOf = (w) => [w, ...(w.also || [])];
 const whenText = (c) => `${c.trigger_name} (${c.trigger_team || "?"}) ${WHEN[c.trigger] || c.trigger}`;
@@ -45,6 +47,10 @@ export async function render(el, { leagueId, league }) {
   const leagueName = Object.fromEntries(leagues.map((l) => [l.id, l.name]));
   const status = h("div");
   const listBox = h("div");
+  // Collapsed by default; one element kept across the 15 s redraws so an opened archive stays open.
+  const archiveTitle = h("h3", {});
+  const archiveBody = h("div");
+  const archiveBox = h("details", { class: "watch-archive", hidden: true }, h("summary", {}, archiveTitle), archiveBody);
   const abBox = h("div");
 
   const intro2 = h("p", { class: "muted small" },
@@ -305,18 +311,26 @@ export async function render(el, { leagueId, league }) {
   let abExcluded = [];
   async function saveAb() {
     try {
-      drawAb(await post("/api/autobench", { enabled: abOn.checked, every_min: Math.max(1, Number(abEvery.value) || 3), excluded: abExcluded }));
+      drawAb(await post("/api/autobench", { enabled: abOn.checked, every_min: Math.max(1, Number(abEvery.value) || 3),
+        excluded: abExcluded }));
     } catch (e) {
       abStatus.textContent = e.message;
     }
   }
   abOn.onchange = abEvery.onchange = saveAb;
+  const SWAP_HELP = "Three changes, each sent and checked on Yahoo before the next: 1. the Out player to BN; 2. the Out "
+    + "player into the IL spot and the IL player to BN (Yahoo only takes him into IL if the one leaving goes where he may, "
+    + "and BN always is); 3. the player who left IL into an active spot he can play (moving players between spots if "
+    + "needed, or benching one without a game; never one who plays today). Also when a BN player turns Out. The IL player "
+    + "must not be Out and must have a game still to start, or there's no swap.";
   const AB_STATES = { idle: "", triggered: "Waiting for the extension", sending: "Sending to Yahoo" };
   function drawAb(ab) {
     abOn.checked = ab.enabled;
     if (document.activeElement !== abEvery) abEvery.value = ab.every_min;
     abExcluded = ab.leagues.filter((l) => !l.on).map((l) => l.league_id);
     abStatus.textContent = ab.enabled ? (ab.window ? `Not checking now: ${ab.window}.` : "Checking.") : "Off.";
+    // The list refreshes every 15 s: not while one of its controls is in use (it would close an open dropdown).
+    if (document.activeElement?.tagName === "SELECT" && abBox.contains(document.activeElement)) return;
     const time = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
     abBox.replaceChildren(table(ab.leagues, [
       { key: "name", label: "League" },
@@ -327,6 +341,29 @@ export async function render(el, { leagueId, league }) {
           saveAb();
         },
       }) },
+      { key: "il_pick", label: "IL swap", title: SWAP_HELP,
+        render: (l) => {
+          const pick = l.il_pick;
+          const players = l.il_players || [];
+          const OFF = "off";
+          const sel = h("select", { onchange: async () => {
+            sel.blur(); // chosen: the list may refresh again
+            const p = players.find((x) => x.player_id === sel.value) || (pick?.player_id === sel.value ? pick : null);
+            try {
+              drawAb(await post("/api/autobench/il-pick", { league_id: l.league_id, swap: sel.value !== OFF,
+                player_id: sel.value === OFF ? "" : sel.value, name: p?.name || "" }));
+            } catch (e) {
+              abStatus.textContent = e.message;
+            }
+          } },
+          h("option", { value: OFF }, "off: only bench"),
+          h("option", { value: "" }, "any healthy IL player"),
+          players.map((p) => h("option", { value: p.player_id }, `${p.name} (${p.slot}${p.status ? `, ${p.status}` : ""})`)),
+          pick && !players.some((p) => p.player_id === pick.player_id)
+            ? h("option", { value: pick.player_id }, `${pick.name} (not in IL now)`) : null);
+          sel.value = pick ? pick.player_id : OFF;
+          return sel;
+        } },
       { key: "state", label: "State", render: (l) => AB_STATES[l.state] ?? l.state ?? "" },
       { key: "checked", label: "Checked", render: (l) => time(l.checked) },
       { key: "last", label: "Yahoo showed" },
@@ -340,9 +377,12 @@ export async function render(el, { leagueId, league }) {
       + "until the last one starts. A starter is moved to the bench, with no confirmation, only when his Yahoo status "
       + "changes to Out (O, INJ, SUSP, NA) between two checks and his game hasn't started; one who was already Out "
       + "at the first check is left alone. A player benched this way and put back in by hand isn't benched "
-      + "again that day. Nobody is moved in to replace him."),
+      + "again that day. Nobody is moved in to replace him, unless the league's IL swap is on."),
     h("div", { class: "controls" }, h("label", { class: "inline" }, abOn, " On"),
       h("label", { class: "inline" }, " checking every ", abEvery, " minutes"), abStatus),
+    h("p", { class: "muted small" }, "IL swap (per league): when a player turns Out, bench him, then put him in IL in "
+      + "place of a player there who isn't Out and has a game still to start (any of them, or the one picked), and roster "
+      + "that player. Hover the column title for the details."),
     abBox);
 
   async function drawList() {
@@ -353,13 +393,20 @@ export async function render(el, { leagueId, league }) {
     const time = (iso) => (iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
     // Grouped by lineup (league and day), newest day first, in priority order within each.
     rows.sort((a, b) => (b.date.localeCompare(a.date) || String(a.league_id).localeCompare(String(b.league_id)) || a.priority - b.priority));
-    const groupSize = (w) => rows.filter((o) => o.league_id === w.league_id && o.date === w.date).length;
+    const current = rows.filter((w) => !FINAL.has(w.state));
+    const ended = rows.filter((w) => FINAL.has(w.state)).sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
+    const groupSize = (w) => current.filter((o) => o.league_id === w.league_id && o.date === w.date).length;
     const reorder = async (w, step) => { await post(`/api/watchers/${w.id}/reorder`, { step }); drawList(); };
-    listBox.replaceChildren(rows.length ? table(rows, [
+    const goneIn = (w) => {
+      const h_ = Math.max(0, (Date.parse(w.ended) + ARCHIVE_H * 3600e3 - Date.now()) / 3600e3);
+      return h_ >= 1 ? `in ${Math.round(h_)} h` : `in ${Math.ceil(h_ * 60)} min`;
+    };
+    const columns = (archive) => [
       { key: "x", label: "", render: (w) => h("button", { class: "secondary", onclick: async () => { await post(`/api/watchers/${w.id}/remove`); drawList(); } }, "Remove") },
       { key: "league_id", label: "League", render: (w) => leagueName[w.league_id] || w.league_id },
       { key: "date", label: "Day" },
-      { key: "priority", label: "Priority", render: (w) => (groupSize(w) < 2 ? "" : h("span", { class: "nowrap", title: "If watchers of the same lineup clash, the lower number wins" },
+      archive ? { key: "ended", label: "Ended", render: (w) => h("span", { title: `Removed from the archive ${goneIn(w)}` }, `${w.date === todayET() ? "" : `${w.date} `}${time(w.ended)}`) }
+        : { key: "priority", label: "Priority", render: (w) => (groupSize(w) < 2 ? "" : h("span", { class: "nowrap", title: "If watchers of the same lineup clash, the lower number wins" },
         `${w.priority} `,
         h("button", { class: "secondary tiny", title: "Higher priority", onclick: () => reorder(w, -1) }, "↑"),
         h("button", { class: "secondary tiny", title: "Lower priority", onclick: () => reorder(w, 1) }, "↓"))) },
@@ -378,7 +425,14 @@ export async function render(el, { leagueId, league }) {
         title: w.deadline && w.deadline !== w.game_start ? `${w.bench_name}'s game starts first; after it he's locked in ${w.slot}` : `${w.player_name}'s game starts`,
       }, time(w.deadline || w.game_start)) },
       { key: "log", label: "Last event", render: (w) => h("span", { class: "small", title: (w.log || []).join("\n") }, (w.log || []).at(-1) || "") },
-    ]) : message("No watchers yet."));
+    ].filter((c) => !(archive && c.key === "deadline"));
+    listBox.replaceChildren(current.length ? table(current, columns(false)) : message(ended.length ? "No active watchers." : "No watchers yet."));
+    archiveBox.hidden = !ended.length;
+    archiveTitle.textContent = `Archive (${ended.length})`;
+    archiveBody.replaceChildren(...(ended.length ? [
+      h("p", { class: "muted small" }, `Watchers that finished (done, failed, skipped or their game started), newest first. Each is removed ${ARCHIVE_H} hours after it ended.`),
+      table(ended, columns(true)),
+    ] : []));
     if (el.isConnected) timer = setTimeout(drawList, 15000);
   }
 
@@ -395,6 +449,6 @@ export async function render(el, { leagueId, league }) {
           await post("/api/watchers/clear");
           drawList();
         } }, "Clear all"))),
-    listBox);
+    listBox, archiveBox);
   drawList();
 }

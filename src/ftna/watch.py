@@ -32,7 +32,7 @@ from bs4 import BeautifulSoup
 
 from ftna import stattracker, store, yahoo_pages as yp
 from ftna.config import DATA_DIR, DB_PATH
-from ftna.crawl import ANY_SLOT, ET, INACTIVE_SLOTS, OUT_STATUSES, bench_out_moves, crawl
+from ftna.crawl import ANY_SLOT, ET, INACTIVE_SLOTS, OUT_STATUSES, bench_out_moves, crawl, il_swap_moves
 from ftna.tracker.rest_of_season_projector import _normalize_name
 
 PATH = DATA_DIR / "watchers.json"
@@ -52,6 +52,8 @@ _BBM_TO_YAHOO = {"NOR": "NOP", "PHO": "PHX"}
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 FETCH_RETRY_S = 90  # ask the extension again if a page it was given hasn't come back by then
 ACTIVE = ("watching", "triggered", "sending")
+FINAL = ("done", "failed", "skipped", "expired")  # ended: shown in the archive, then removed
+ARCHIVE_H = 24  # hours an ended watcher stays in the archive
 TICK_S = 20
 MAX_CONDITIONS = 5
 CONDITION_KEYS = ("trigger_name", "trigger_team", "trigger")
@@ -79,6 +81,25 @@ def _save() -> None:
 
 def _now() -> str:
     return datetime.now(ET).isoformat(timespec="seconds")
+
+
+def _finish(w: dict, state: str) -> None:
+    """The watcher ended (one of FINAL): it moves to the archive, removed ARCHIVE_H hours later."""
+    w["state"] = state
+    w["ended"] = _now()
+
+
+def _purge_archive() -> bool:
+    """Drop ended watchers older than ARCHIVE_H hours; True if any went."""
+    cutoff = datetime.now(ET) - timedelta(hours=ARCHIVE_H)
+    for w in _load():
+        if w["state"] in FINAL:  # ended before the archive existed: its 24 hours start now
+            w.setdefault("ended", _now())
+    keep = [w for w in _load() if w["state"] not in FINAL or datetime.fromisoformat(w["ended"]) > cutoff]
+    if len(keep) == len(_load()):
+        return False
+    _load()[:] = keep
+    return True
 
 
 def _log(w: dict, msg: str) -> None:
@@ -503,7 +524,12 @@ def _ab_load() -> dict:
             _ab = json.loads(AB_PATH.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             _ab = {}
-        _ab = {"enabled": False, "every_min": 3, "excluded": [], "leagues": {}, **_ab}
+        _ab = {"enabled": False, "every_min": 3, "excluded": [], "il_pick": {}, "leagues": {}, **_ab}
+        # The IL swap used to be one switch for all leagues; now a league has it when it has an il_pick
+        # ({"player_id": "" = any healthy IL player, or one player}).
+        if _ab.pop("il_swap", False):
+            for league_id in _ab["leagues"]:
+                _ab["il_pick"].setdefault(league_id, {"player_id": "", "name": ""})
     return _ab
 
 
@@ -542,9 +568,35 @@ def autobench() -> dict:
             st = ab["leagues"].get(lg["league_id"], {})
             leagues.append({"league_id": lg["league_id"], "name": lg["name"],
                             "on": lg["league_id"] not in ab["excluded"],
+                            "il_pick": ab["il_pick"].get(lg["league_id"]), "il_players": _il_players(lg["league_id"]),
                             **{k: st.get(k) for k in ("state", "checked", "last", "log")}})
         return {"enabled": ab["enabled"], "every_min": ab["every_min"], "window": ab.get("window", ""),
                 "leagues": leagues}
+
+
+def _il_players(league_id: str) -> list[dict]:
+    """My players in IL/IL+ in the league: from the latest lineup read (auto-bench reads it every few minutes),
+    else the league's last refresh."""
+    league = store.load_league(league_id) or {}
+    form = crawl.lineups.get((league_id, league.get("my_team_id")))
+    if form is not None:
+        rows = [(p["player_id"], p["name"], p["slot"], p.get("status", "")) for p in form["players"]]
+    else:
+        roster = (league.get("teams", {}).get(league.get("my_team_id"), {}) or {}).get("roster", [])
+        rows = [(p["player_id"], p["name"], p.get("selected_position", ""), p.get("status", "")) for p in roster]
+    return [{"player_id": i, "name": n, "slot": s, "status": st} for i, n, s, st in rows if s in ("IL", "IL+")]
+
+
+def set_il_pick(league_id: str, swap: bool, player_id: str = "", name: str = "") -> dict:
+    """The league's IL swap: off, or on with the IL player it brings back ("" = any healthy one)."""
+    with _lock:
+        picks = _ab_load()["il_pick"]
+        if swap:
+            picks[league_id] = {"player_id": player_id, "name": name if player_id else ""}
+        else:
+            picks.pop(league_id, None)
+        _ab_save()
+    return autobench()
 
 
 def set_autobench(enabled: bool, every_min: float, excluded: list[str]) -> dict:
@@ -592,7 +644,16 @@ def _ab_page(league_id: str, http_status: int, html: str, error: str) -> None:
     st["seen"] = {"date": day, "status": {p["player_id"]: p.get("status", "") for p in form["players"]}}
     playing = [p for p in form["players"]
                if p["slot"] not in INACTIVE_SLOTS and not p["locked"] and p.get("opponent")]
-    if not playing:
+    turned = lambda i: i in before and before[i] not in OUT_STATUSES  # noqa: E731
+    # With the IL swap: a BN player turning Out counts too, when a healthy IL player could take his place today.
+    bn_out = []
+    pick = _ab_load()["il_pick"].get(league_id)
+    if pick is not None and il_swap_moves(form, [p["player_id"] for p in form["players"] if p["slot"] == "BN"],
+                                          [pick["player_id"]] if pick["player_id"] else None):
+        bn_out = [p["player_id"] for p in form["players"] if p["slot"] == "BN" and not p["locked"]
+                  and p.get("status") in OUT_STATUSES and turned(p["player_id"])
+                  and p["player_id"] not in st["benched"].get(day, [])]
+    if not playing and not bn_out:
         # Never end the day here: the lineup can still change (Set lineups, a watcher, by hand) and put a player
         # with a game in later. Checks go on until the day's last game starts (_ab_window).
         st["last"] = "no starter with a game still to start right now; checking until the last tip-off"
@@ -603,7 +664,7 @@ def _ab_page(league_id: str, http_status: int, html: str, error: str) -> None:
     names = {p["player_id"]: p["name"] for p in form["players"]}
     out_now = bench_out_moves(form)
     skip = st["benched"].get(day, [])  # benched once today, then put back in by hand
-    out = [i for i in out_now if i in before and before[i] not in OUT_STATUSES and i not in skip]
+    out = [i for i in out_now if turned(i) and i not in skip] + bn_out
     already = [names[i] for i in out_now if i not in out]
     st["last"] = (f"turned Out: {', '.join(names[i] for i in out)}" if out
                   else f"{len(playing)} starters to play, none turned Out")
@@ -613,7 +674,8 @@ def _ab_page(league_id: str, http_status: int, html: str, error: str) -> None:
         st["state"] = "triggered"
         st["date"] = day
         st["pending"] = list(out)
-        _log(st, f"Yahoo changed {', '.join(f'{names[i]} ({before[i] or 'healthy'} → {form_status(form, i)})' for i in out)}; benching")
+        _log(st, f"Yahoo changed {', '.join(f'{names[i]} ({before[i] or 'healthy'} → {form_status(form, i)})' for i in out)}; "
+                 + ("benching, then swapping in a healthy IL player" if pick is not None else "benching"))
 
 
 def form_status(form: dict, player_id: str) -> str:
@@ -663,8 +725,14 @@ def _ab_poll(busy_leagues: set[str], may_send: bool) -> tuple[list[dict], list[d
             st["state"] = "sending"
             st["sent_at"] = time.time()
             lineups.append({"league_id": league_id, "team_id": lg["my_team_id"], "date": st["date"],
-                            "watch": {"bench_out": True, "only": st.get("pending", [])}})
+                            "watch": {"bench_out": True, "only": st.get("pending", []),
+                                      "il_swap": league_id in ab["il_pick"], **_il_back(ab, league_id)}})
     return fetches, lineups
+
+
+def _il_back(ab: dict, league_id: str) -> dict:
+    pick = ab["il_pick"].get(league_id)
+    return {"il_back": [pick["player_id"]], "il_back_name": pick["name"]} if pick and pick["player_id"] else {}
 
 
 # --- the loop --------------------------------------------------------------------
@@ -773,7 +841,7 @@ def _follow_run(w: dict) -> None:
         w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
         _log(w, f"{result['message']}; watching again until {_hm(_deadline(w))} in case a spot opens")
     elif result is not None:
-        w["state"] = "done" if result["state"] == "changed" else "failed"
+        _finish(w, "done" if result["state"] == "changed" else "failed")
         _log(w, result["message"])
 
 
@@ -816,11 +884,11 @@ def _tick() -> None:
         except Exception as e:
             lineups = e
     with _lock:
-        changed = False
+        changed = _purge_archive()
         for w in _load():
             try:
                 if w["state"] == "watching" and datetime.now(ET) >= _deadline(w):
-                    w["state"] = "expired"
+                    _finish(w, "expired")
                     _log(w, f"{_deadline_reason(w)}; {describe(w)} didn't happen, nothing changed")
                     changed = True
                 elif due(w):
@@ -835,7 +903,7 @@ def _tick() -> None:
                     _follow_run(w)
                     changed = True
                 elif w["state"] == "triggered" and datetime.now(ET) >= _deadline(w):
-                    w["state"] = "failed"
+                    _finish(w, "failed")
                     _log(w, f"{_deadline_reason(w)} before the extension made the change (is Chrome open?)")
                     changed = True
             except Exception as e:  # a feed being down shouldn't stop the other watchers
@@ -887,7 +955,7 @@ def poll() -> dict:
             # A higher-priority watcher that already made a clashing change wins: skip this one.
             winner = next((o for o in group if o["state"] == "done" and _priority(o) < _priority(w) and _clash(w, o)), None)
             if winner is not None:
-                w["state"] = "skipped"
+                _finish(w, "skipped")
                 _log(w, f"skipped: a higher-priority watcher already did {_move_text(winner)} ({_clash(w, winner)})")
                 continue
             seen.add(w["league_id"])

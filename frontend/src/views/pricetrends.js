@@ -11,7 +11,7 @@ const HUES = 8; // the validated categorical slots (--team-1..8); slots 9-16 reu
 const MAX_LINES = HUES * 2;
 const HEIGHT = 880;
 const MIN_DAYS = 3; // the narrowest zoom
-const M = { top: 16, right: 132, bottom: 30, left: 52 };
+const M = { top: 18, right: 170, bottom: 38, left: 66 };
 const RANGES = [["all", "Since opening night"], ["30", "Last 30 days"], ["14", "Last 14 days"]];
 const PICKS_KEY = "ftna.trendPicks";
 const LOG_KEY = "ftna.trendLog";
@@ -291,12 +291,12 @@ export async function render(el, ctx) {
     }
     for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
       grid.append(s("line", { class: v === 0 ? "zero" : "major", x1: M.left, x2: M.left + plotW, y1: y(v), y2: y(v) }));
-      grid.append(s("text", { class: "tick", x: M.left - 8, y: y(v) + 4, "text-anchor": "end" }, money(v).replace(".0", "")));
+      grid.append(s("text", { class: "tick", x: M.left - 10, y: y(v) + 5, "text-anchor": "end" }, money(v).replace(".0", "")));
     }
-    const every = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(plotW / 80))));
+    const every = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(plotW / 100))));
     days.forEach((d, i) => {
       if (i % every === 0 || i === days.length - 1) {
-        grid.append(s("text", { class: "tick", x: x(i), y: HEIGHT - 8, "text-anchor": "middle" }, dayLabel(d)));
+        grid.append(s("text", { class: "tick", x: x(i), y: HEIGHT - 10, "text-anchor": "middle" }, dayLabel(d)));
       }
     });
     svg.append(grid);
@@ -306,7 +306,7 @@ export async function render(el, ctx) {
     const plot = s("g", { "clip-path": `url(#${clipId})` });
     svg.append(plot);
 
-    // One line per player: 2px, broken where he has no price yet.
+    // One line per player: 3px, broken where he has no price yet.
     const ends = [];
     for (const { k, p, v } of series) {
       let path = "";
@@ -317,7 +317,7 @@ export async function render(el, ctx) {
         pen = true;
       });
       // A point on every day, so single days can be read and compared.
-      const points = v.flatMap((val, i) => (val == null ? [] : [s("circle", { class: "pt", cx: x(i).toFixed(1), cy: y(val).toFixed(1), r: 3 })]));
+      const points = v.flatMap((val, i) => (val == null ? [] : [s("circle", { class: "pt", cx: x(i).toFixed(1), cy: y(val).toFixed(1), r: 4 })]));
       const g = s("g", { class: "series", "data-key": k, style: `--c: ${color(k)}` },
         s("path", { class: `line${dashed(k) ? " dashed" : ""}`, d: path }), ...points);
       plot.append(g);
@@ -326,12 +326,12 @@ export async function render(el, ctx) {
     }
     // Names at the line ends, pushed apart where lines end close together.
     ends.sort((a, b) => a.y - b.y);
-    for (let i = 1; i < ends.length; i += 1) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 13);
+    for (let i = 1; i < ends.length; i += 1) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 18);
     const overflow = ends.length ? ends.at(-1).y - (HEIGHT - M.bottom) : 0;
     if (overflow > 0) for (const e of ends) e.y -= overflow;
     for (const e of ends) {
       svg.append(s("g", { class: "series label", "data-key": e.k, style: `--c: ${color(e.k)}` },
-        s("text", { class: "end", x: e.x + 8, y: e.y + 4 }, e.name.length > 18 ? `${e.name.slice(0, 17)}…` : e.name)));
+        s("text", { class: "end", x: e.x + 10, y: e.y + 5 }, e.name.length > 18 ? `${e.name.slice(0, 17)}…` : e.name)));
     }
 
     // Hover layer: a crosshair that snaps to the nearest day, a dot on each line, and one readout for every line.
@@ -349,7 +349,7 @@ export async function render(el, ctx) {
       cross.setAttribute("visibility", "visible");
       const rows = series.map((x2) => ({ ...x2, val: x2.v[i], prev: i > 0 ? x2.v[i - 1] : null }))
         .filter((r) => r.val != null).sort((a, b) => b.val - a.val);
-      dots.replaceChildren(...rows.map((r) => s("circle", { cx: x(i), cy: y(r.val), r: 4, style: `--c: ${color(r.k)}` })));
+      dots.replaceChildren(...rows.map((r) => s("circle", { cx: x(i), cy: y(r.val), r: 6, style: `--c: ${color(r.k)}` })));
       tip.replaceChildren(h("div", { class: "tip-head" }, dayLabel(days[i])),
         ...rows.map((r) => h("div", { class: `tip-row${r.k === focus ? " focus" : ""}` }, swatch(r.k),
           h("strong", {}, money(r.val)),

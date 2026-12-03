@@ -809,3 +809,131 @@ def test_backfill_page_without_categories_is_a_warning(monkeypatch: pytest.Monke
     assert answer(c, job, "page") is None
     assert c.status.state == "done" and "lists no categories" in c.status.warnings[0]
     assert c.status.message == "Fake League: filled 0 day(s)"
+
+
+# --- auto-bench's IL swap -----------------------------------------------------------------------------------
+
+def test_il_swap_moves_pairs_out_bench_players_with_healthy_il_players_who_play() -> None:
+    f = form(
+        player("1", "BN", ["PG", "BN", "IL"], status="O"),          # Out on BN: goes to IL
+        player("2", "BN", ["C", "BN", "IL", "IL+"], status="INJ"),  # Out on BN: goes to IL+
+        player("3", "BN", ["SF", "BN"], status="O"),                # not IL-eligible: no swap
+        player("10", "IL", ["SG", "BN", "IL"]),                     # healthy, game: comes out
+        player("11", "IL+", ["C", "BN", "IL+"], status="GTD"),      # questionable still plays: comes out
+        player("12", "IL", ["PF", "BN", "IL"], status="O"),         # still Out: stays
+        player("13", "IL", ["PF", "BN", "IL"], opponent=""),        # no game today: stays
+    )
+    assert cr.il_swap_moves(f, ["1", "2", "3"]) == {"1": "IL", "10": "BN", "2": "IL+", "11": "BN"}
+    assert cr.il_swap_moves(f, ["2"]) == {"2": "IL", "10": "BN"}
+    assert cr.il_swap_moves(f, []) == {}
+
+
+def il_page(rows: list[tuple[str, str, str, list[str], str, str]], empty: list[str] = ()) -> str:
+    """A lineup page from (id, name, slot, options, opponent, status) rows plus empty spots."""
+    body = "".join(lineup_row(pid, name, slot, opts, opp=opp, status=status) for pid, name, slot, opts, opp, status in rows)
+    body += "".join(f"<tr><td>{s}</td><td>(Empty)</td><td></td><td></td></tr>" for s in empty)
+    return (f'<html><body><form id="roster-edit-form" action="/nba/{LEAGUE}/{MY_TEAM}/editroster" method="post">'
+            '<input type="hidden" name="crumb" value="secret"><input type="hidden" name="date" value="2026-11-25">'
+            "<table><thead><tr><th>Pos</th><th>Player</th><th>Opp</th><th>Action</th></tr></thead>"
+            f"<tbody>{body}</tbody></table></form></body></html>")
+
+
+def swap_page(al: str, ed: str, empty: list[str] = (), al_status: str = "O") -> str:
+    """Al One (Out, game) and Ed Five (healthy, game) where given; Bo Two (no game) on BN throughout."""
+    return il_page([("101", "Al One", al, ["PG", "SG", "BN", "IL"], "@BOS", al_status),
+                    ("102", "Bo Two", "BN", ["PG", "SF", "BN"], "", ""),
+                    ("105", "Ed Five", ed, ["PG", "SG", "BN", "IL"], "MIA", "")], empty)
+
+
+def test_il_swap_runs_three_steps_each_sent_and_checked_before_the_next() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True})
+    step1 = answer(c, read, swap_page("PG", "IL"))
+    assert step1.kind == "lineup_submit" and step1.moves == {"101": "BN"}
+    step2 = answer(c, step1, swap_page("BN", "IL", empty=["PG"]))
+    assert step2.kind == "lineup_submit" and step2.moves == {"101": "IL", "105": "BN"}
+    assert dict(parse_qsl(step2.body)) == {"crumb": "secret", "date": "2026-11-25", "101": "IL", "102": "BN", "105": "BN"}
+    step3 = answer(c, step2, swap_page("IL", "BN", empty=["PG"]))
+    assert step3.kind == "lineup_submit" and step3.moves == {"105": "PG"}
+    assert answer(c, step3, swap_page("IL", "PG")) is None
+    result = c.lineup_results[LEAGUE]
+    assert result["state"] == "changed" and c.status.state == "done"
+    assert result["message"] == ("Fake League: 2026-11-25: Al One → BN · 2026-11-25: Al One → IL, Ed Five → BN"
+                                 " · 2026-11-25: Ed Five → PG")
+
+
+def test_il_swap_without_a_healthy_il_player_just_benches() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True})
+    no_game = lambda al: il_page([("101", "Al One", al, ["PG", "BN", "IL"], "@BOS", "O"),  # noqa: E731
+                                  ("105", "Ed Five", "IL", ["PG", "BN", "IL"], "", "")])
+    step1 = answer(c, read, no_game("PG"))
+    assert answer(c, step1, no_game("BN")) is None
+    assert c.lineup_results[LEAGUE]["state"] == "changed"
+    assert c.lineup_results[LEAGUE]["message"].endswith(
+        "Al One → BN · no healthy IL player with a game still to start to swap in")
+
+
+def test_il_swap_for_an_out_player_already_on_the_bench_starts_with_the_swap() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True})
+    step2 = answer(c, read, swap_page("BN", "IL", empty=["PG"]))
+    assert step2.moves == {"101": "IL", "105": "BN"}
+
+
+def test_il_swap_with_no_spot_for_the_player_leaving_il_leaves_him_on_the_bench() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True})
+    step2 = answer(c, read, swap_page("BN", "IL"))  # no empty spot, nobody without a game in one
+    assert answer(c, step2, swap_page("IL", "BN")) is None
+    result = c.lineup_results[LEAGUE]
+    assert result["state"] == "changed" and "no spot for Ed Five" in result["message"]
+    assert result["message"].endswith("he stays on BN")
+
+
+def test_il_swap_step_yahoo_did_not_apply_fails_with_the_steps_made_so_far() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True})
+    step1 = answer(c, read, swap_page("PG", "IL"))
+    step2 = answer(c, step1, swap_page("BN", "IL", empty=["PG"]))
+    assert answer(c, step2, swap_page("BN", "IL", empty=["PG"])) is None  # Yahoo refused the swap
+    result = c.lineup_results[LEAGUE]
+    assert result["state"] == "failed" and c.status.state == "failed"
+    assert result["message"].startswith("Fake League: 2026-11-25: Al One → BN · Yahoo didn't apply the change: Al One is in BN, not IL")
+
+
+def test_auto_bench_without_the_il_swap_stops_after_benching() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"]})
+    step1 = answer(c, read, swap_page("PG", "IL"))
+    assert answer(c, step1, swap_page("BN", "IL", empty=["PG"])) is None
+    assert c.lineup_results[LEAGUE] == {"state": "changed", "message": "Fake League: lineup changed for 2026-11-25: Al One → BN"}
+
+
+def test_il_swap_moves_with_a_picked_player_brings_back_only_him() -> None:
+    f = form(
+        player("1", "BN", ["PG", "BN", "IL"], status="O"),
+        player("10", "IL", ["SG", "BN", "IL"]),
+        player("11", "IL", ["C", "BN", "IL"]),
+    )
+    assert cr.il_swap_moves(f, ["1"], ["11"]) == {"1": "IL", "11": "BN"}
+    assert cr.il_swap_moves(f, ["1"], ["99"]) == {}  # not in IL (any more)
+    assert cr.il_swap_moves(f, ["1"], None) == {"1": "IL", "10": "BN"}
+
+
+def test_il_swap_with_a_picked_player_not_available_just_benches_and_says_why() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True,
+                                  "il_back": ["777"], "il_back_name": "Zed Seven"})
+    step1 = answer(c, read, swap_page("PG", "IL"))  # Ed Five is healthy in IL, but he isn't the one picked
+    assert answer(c, step1, swap_page("BN", "IL", empty=["PG"])) is None
+    assert c.lineup_results[LEAGUE]["message"].endswith(
+        "Al One → BN · Zed Seven isn't in IL healthy with a game still to start: no swap")
+
+
+def test_il_swap_with_the_picked_player_swaps_him() -> None:
+    c = cr.Crawl()
+    read = start_lineup(c, watch={"bench_out": True, "only": ["101"], "il_swap": True,
+                                  "il_back": ["105"], "il_back_name": "Ed Five"})
+    step2 = answer(c, read, swap_page("BN", "IL", empty=["PG"]))
+    assert step2.moves == {"101": "IL", "105": "BN"}
