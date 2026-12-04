@@ -1,15 +1,17 @@
-"""Player headshots for the app, from NBA.com's image CDN, cached in data/headshots/.
+"""Player headshots and NBA team logos for the app, from NBA.com's image CDN, cached in data/headshots/.
 
 Yahoo's own headshot URLs aren't on the pages the extension downloads (they came from the closed
 API), but NBA.com serves every player's photo by his NBA.com id, which the box scores carry
 (players without a box score yet come from nba_api's static player list). Each photo is
-downloaded once; unknown players get a 404 and the app shows the name alone.
+downloaded once; unknown players get a 404 and the app shows the name alone. Team logos (SVG) the
+same way, by the team's NBA.com id from its abbreviation, cached in data/logos/.
 """
 import threading
 
 import duckdb
 import requests
 from nba_api.stats.static import players as static_players
+from nba_api.stats.static import teams as static_teams
 
 from ftna import names
 from ftna.config import DATA_DIR, DB_PATH
@@ -17,6 +19,8 @@ from ftna.stats_source import name_key
 
 DIR = DATA_DIR / "headshots"
 URL = "https://cdn.nba.com/headshots/nba/latest/260x190/{}.png"
+LOGO_DIR = DATA_DIR / "logos"
+LOGO_URL = "https://cdn.nba.com/logos/nba/{}/global/L/logo.svg"
 
 _lock = threading.Lock()
 _ids: dict[str, int] | None = None
@@ -68,5 +72,19 @@ def headshot(name: str) -> bytes | None:
         r = requests.get(URL.format(pid), timeout=15)
         r.raise_for_status()
         DIR.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(r.content)
+    return path.read_bytes()
+
+
+def team_logo(abbr: str) -> bytes | None:
+    """An NBA team's logo (SVG) by its abbreviation (BOS, GSW, ...), downloaded on first use; None if unknown."""
+    team = next((t for t in static_teams.get_teams() if t["abbreviation"] == abbr.upper()), None)
+    if team is None:
+        return None
+    path = LOGO_DIR / f"{team['abbreviation']}.svg"
+    if not path.exists():
+        r = requests.get(LOGO_URL.format(team["id"]), timeout=15)
+        r.raise_for_status()
+        LOGO_DIR.mkdir(parents=True, exist_ok=True)
         path.write_bytes(r.content)
     return path.read_bytes()

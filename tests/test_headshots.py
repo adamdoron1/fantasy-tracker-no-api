@@ -103,3 +103,14 @@ def test_headshot_http_error_propagates_and_caches_nothing(data_dir: Path, monke
     with pytest.raises(requests.HTTPError):
         headshots.headshot("Nikola Jokić")
     assert not (data_dir / "headshots" / "101.png").exists()
+
+
+def test_team_logo_downloads_once_by_nba_id_and_caches_svg(data_dir: Path, world: list[str]) -> None:
+    first = headshots.team_logo("gsw")
+    assert world == [headshots.LOGO_URL.format(1610612744)]
+    assert (data_dir / "logos" / "GSW.svg").read_bytes() == first
+    assert headshots.team_logo("GSW") == first and len(world) == 1
+
+
+def test_team_logo_of_an_unknown_team_is_none_without_download(world: list[str]) -> None:
+    assert headshots.team_logo("XYZ") is None and world == []

@@ -421,6 +421,70 @@ def test_game_log_of_an_unknown_player_raises_key_error(pool: None):
         services.game_log("nobody at all", None)
 
 
+# --- ease ------------------------------------------------------------------------------------
+
+def ease_rows(opponents: list[str], bump: dict[str, int] | None = None) -> list[list]:
+    """The pool's box scores with the opponent of day d = opponents[d]; games against a team in bump score that many
+    more points (from free throws, so FG% doesn't move)."""
+    rows = pool_rows(DAYS)
+    for r in rows:
+        r[1] = opponents[DAYS.index(r[-1])]
+        extra = (bump or {}).get(r[1], 0)
+        r[11], r[16], r[15] = r[11] + extra, r[16] + extra, r[15] + extra  # PTS, FTM, FTA
+    return rows
+
+
+def test_ease_is_each_pool_players_z_against_a_team_minus_his_season_mean_averaged():
+    insert_rows(ease_rows(["AAA", "BBB", "CCC"], bump={"AAA": 6}))
+    out = services.ease(None)
+    assert out["pool_size"] == 156 and out["players"] == 156 and out["span_dates"] == [DAYS[0], DAYS[2]]
+    by = {t["team"]: t for t in out["teams"]}
+    assert out["teams"][0]["team"] == "AAA" and set(by) == {"AAA", "BBB", "CCC"}
+    assert by["AAA"]["players"] == by["AAA"]["games"] == 156 and "ft%" not in by["AAA"]["v"]
+    # Straight from the box scores: (his points against AAA - his average) on the game log's line, meaned.
+    actual = services.season_prices(12)
+    top = set(sorted(actual, key=actual.get, reverse=True)[:156])
+    games = stats_source._all_games()
+    games = games[games["name"].map(_normalize_name).isin(top)]
+    gap = games[games["game_date"] == DAYS[0]].set_index("name")["PTS"] - games.groupby("name")["PTS"].mean()
+    c = services._game_scale(12)["cats"]["p/g"][0]
+    assert by["AAA"]["v"]["p/g"] == pytest.approx(c * gap.mean(), abs=1e-3)
+    assert by["AAA"]["pct"]["p/g"] == pytest.approx(
+        games[games["game_date"] == DAYS[0]]["PTS"].sum() / games.groupby("name")["PTS"].mean().sum() - 1, abs=1e-4)
+    assert by["AAA"]["value"] == pytest.approx(sum(by["AAA"]["v"].values()) / 8, abs=2e-3)
+    # The span picks the games against each team; the season mean stays the full season.
+    late = services.ease(None, span={"kind": "range", "start": DAYS[1]})
+    assert {t["team"] for t in late["teams"]} == {"BBB", "CCC"}
+    assert {t["team"]: t["v"] for t in late["teams"]}["BBB"] == by["BBB"]["v"]
+
+
+def test_ease_position_comes_from_yahoo_rosters_then_the_projection_file(pool: None):
+    save_league("L1", {"1": [pname(3)], "2": [pname(4)]})  # Yahoo: PG
+    out = services.ease(None, position="G", pool_size=170)
+    # PG on Yahoo (3, 4) and in the projection file (150); 160 is a C there; nobody else has a known position.
+    assert out["players"] == 3 and len(out["no_position"]) == 170 - 4
+    assert services.ease(None, position="C", pool_size=170)["players"] == 1
+    with pytest.raises(ValueError):
+        services.ease(None, position="QB")
+
+
+def test_ease_played_condition_keeps_only_games_against_his_team_with_or_without_him():
+    star = pname(0)  # plays for BOS; the others all play BOS each day, he sits out day 2
+    rows = [r for r in ease_rows(["BOS"] * 3) if not (r[4] == star and r[-1] == DAYS[1])]
+    for r in rows:
+        if r[0] == "BOS":
+            r[1] = "OPP"
+    insert_rows(rows)
+    full = {t["team"]: t for t in services.ease(None)["teams"]}["BOS"]
+    without = services.ease(None, conditions=[{"name": star, "played": False}])
+    bos = {t["team"]: t for t in without["teams"]}["BOS"]
+    assert bos["games"] == full["games"] // 3 and without["conditions"][0]["dropped"] == full["games"] * 2 // 3
+    with_him = {t["team"]: t for t in services.ease(None, conditions=[{"name": star, "played": True}])["teams"]}["BOS"]
+    assert with_him["games"] == full["games"] * 2 // 3
+    with pytest.raises(KeyError):
+        services.ease(None, conditions=[{"name": "Nobody Here", "played": True}])
+
+
 # --- roster-if-starting watchers ------------------------------------------------------------
 
 def test_ris_watchers_move_in_reserved_and_bench_if_not_starting():

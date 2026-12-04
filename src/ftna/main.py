@@ -266,6 +266,15 @@ def get_headshot(name: str):
     return Response(png, media_type="image/png", headers={"Cache-Control": "public, max-age=2592000"})
 
 
+@app.get("/api/team-logo")
+def get_team_logo(team: str):
+    """An NBA team's logo by abbreviation (NBA.com, cached in data/logos/); 404 if unknown."""
+    svg = headshots.team_logo(team)
+    if svg is None:
+        return Response(status_code=404)
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=2592000"})
+
+
 @app.get("/api/league/{league_id}/standings-history")
 def get_standings_history(league_id: str):
     return services.standings_history(league_id)
@@ -293,6 +302,26 @@ def get_game_log(player: str, league_id: str | None = None):
 def get_price_math(league_id: str | None = None):
     """The pool's mean/std per category, their correlations, and each single event's z and $ (Price math tab)."""
     return services.price_math(league_id)
+
+
+class EaseCondition(BaseModel):
+    name: str
+    played: bool
+
+
+class EaseBody(BaseModel):
+    league_id: str | None = None
+    position: str | None = None  # PG, SG, G, SF, PF, F, C; none = everyone
+    span: dict | None = None  # as /api/pricing's (kind season/week/2weeks/month/range)
+    pool_size: int | None = None  # default the league's teams x 13
+    conditions: list[EaseCondition] = []
+
+
+@app.post("/api/ease")
+def post_ease(body: EaseBody):
+    """Ease tab: per NBA team, how much more or less the top players put up against it than usual."""
+    return services.ease(body.league_id, body.position, body.span, body.pool_size,
+                         [c.model_dump() for c in body.conditions])
 
 
 @app.get("/api/league/{league_id}/team-prices")

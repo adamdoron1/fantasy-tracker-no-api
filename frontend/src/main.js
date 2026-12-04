@@ -19,6 +19,7 @@ import * as stattracker from "./views/stattracker.js";
 import * as pricetrends from "./views/pricetrends.js";
 import * as availability from "./views/availability.js";
 import * as pricemath from "./views/pricemath.js";
+import * as ease from "./views/ease.js";
 
 // main: the everyday tabs, on the left; the rest sit on the right under "Less interesting features".
 const VIEWS = [
@@ -31,6 +32,7 @@ const VIEWS = [
   { id: "availability", label: "Rare free agents", view: availability, main: true, global: true },
   { id: "watchers", label: "Watchers", view: watchers, main: true },
   { id: "teamz", label: "Team z", view: teamz },
+  { id: "ease", label: "Ease", view: ease, global: true },
   { id: "projections", label: "Projections", view: projections },
   { id: "trade", label: "Trade", view: trade },
   { id: "pickups", label: "Pickups", view: pickups },

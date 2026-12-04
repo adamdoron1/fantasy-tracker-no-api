@@ -98,6 +98,14 @@ extension (the Yahoo API is closed). See README.md for the flow.
   Game log under the table (click a player row; `/api/game-log`, `services.game_log`, last pick in `ftna.trendLog`): each game's
   z per category and $ = that game's stats through Actual $'s own lines (`_game_scale`: every category's z is linear in the
   stats, coefficients fitted exactly from the season's z-scores; $ on `_price_line`), so a player's games average to his Actual $.
+- Ease tab (`services.ease`, `POST /api/ease`, `views/ease.js`, under "Less interesting features"; like BasketballMonster's
+  ease rankings): pool = top N by Actual $ (default league teams x 13), optionally one position (`_positions`: Yahoo eligibility
+  from saved rosters, else the projection CSV's Pos). Per pool player and opponent: (his mean stats vs that team - his season mean)
+  through `_game_scale`'s lines (no constant; FT% left out); a team's number = plain mean over the players who faced it, Value = mean
+  of the categories; % columns = their summed stat vs the team / summed season means - 1. The span picks the games vs each team (the
+  season mean stays full season). Conditions {name, played}: games against that player's team (his stints, `_played_filter`) kept
+  only when he did / didn't play. Opponents come from `stats_source.matchups()` (team/oponent of each box score row).
+  "Highlight teams" (client-side, `ftna.easeHighlight`): picked teams' rows bold, kept across filter changes.
 - Price math tab (`services.price_math`, `/api/price-math`, `views/pricemath.js`, under "Less interesting features"): Actual $'s
   pool (top nteams x 13 by total z) mean and std per category, read back from `_game_scale`'s exact lines (coefficient = 1/std;
   percentages: pool % and impact std), a game of zeros (each line's constant; 0/0 = pool %, so FG%/FT% z = 0), the pool's z correlation matrix, and the z / $ one event adds to a game's line
@@ -117,7 +125,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   reported; ids `st-<league>-<team|log<team>|y<day>_<team>>` via `/api/watch/page`). The day turns at 3am ET. Tables: totals, per
   game, and per-game roto points gained/lost per category since the start of the day. Auto update every minute.
 - Player photos: `headshots.py` (`/api/headshot?name=`) maps a name to its NBA.com id (box scores, then nba_api's
-  static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`).
+  static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`). NBA team logos the same way: `/api/team-logo?team=GSW`
+  (`headshots.team_logo`, NBA.com SVG by the nba_api team id, cached in `data/logos/`; `dom.withLogo`, used on the Ease tab).
 - Windows package: `uv run ftna-package` (`package.py`) → `dist/FantasyTracker-Windows.zip`; scripts in `windows/`
   (PowerShell 5.1: keep them ASCII; the packager converts them to CRLF). Bump `extension/manifest.json`'s version when
   `extension/` changes: the app compares it with the extension's hello (`/api/meta`) and asks for a reload.

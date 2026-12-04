@@ -18,6 +18,13 @@ export function withFace(name, content = name) {
   return h("span", { class: "player" }, img, content);
 }
 
+// An NBA team's logo before its content (the logo is dropped if it can't be loaded).
+export function withLogo(team, content = team) {
+  const img = h("img", { class: "team-logo", src: `/api/team-logo?team=${encodeURIComponent(team)}`, alt: "", loading: "lazy" });
+  img.onerror = () => img.remove();
+  return h("span", { class: "player" }, img, content);
+}
+
 export const message = (text, kind = "muted") => h("p", { class: kind }, text);
 
 // Runs an async loader, showing "Loading…" and any error in place.

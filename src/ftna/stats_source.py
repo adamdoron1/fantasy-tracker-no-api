@@ -35,6 +35,7 @@ _projected_stats: pd.DataFrame | None = None
 _blended: tuple | None = None  # (season stats frame, weight, per-player weights, blended frame)
 _player_weights: dict | None = None
 _games: pd.DataFrame | None = None  # every box score row, for span_stats
+_matchups: pd.DataFrame | None = None  # every box score row's team and opponent (Ease tab)
 
 SETTINGS_PATH = DATA_DIR / "settings.json"
 # Per-player projection weights for players whose season so far isn't a fair guide (injury,
@@ -149,8 +150,9 @@ def invalidate() -> None:
     _projections = None
     _projected_stats = None
     _blended = None
-    global _games
+    global _games, _matchups
     _games = None
+    _matchups = None
     shared.update_config(shared.aggregation_config)  # drops cached aggregates
 
 
@@ -170,6 +172,18 @@ def _all_games() -> pd.DataFrame:
         games = load_boxscores_from_db(DB_PATH)
         _games = games.assign(min=games["minutes"].map(parse_minutes_to_float))
     return _games
+
+
+def matchups() -> pd.DataFrame:
+    """Every box score row's (name, game_date, team, opponent): which NBA team he played for, and against."""
+    global _matchups
+    if _matchups is None:
+        con = duckdb.connect(DB_PATH, read_only=True)
+        try:
+            _matchups = con.execute("SELECT name, game_date, team, oponent AS opponent FROM boxscores").df()
+        finally:
+            con.close()
+    return _matchups
 
 
 def span_dates(span: dict) -> tuple[str | None, str | None]:

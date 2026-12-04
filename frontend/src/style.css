@@ -215,6 +215,7 @@ table.compact th, table.compact td { padding: 4px 10px; }
 
 /* Player photos next to names */
 .player { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+img.team-logo { width: 28px; height: 28px; object-fit: contain; flex: none; }
 img.face { width: 60px; height: 44px; object-fit: cover; object-position: top; border-radius: 4px; background: var(--border); flex: none; }
 
 /* Watchers: priority arrows, warnings */
@@ -297,3 +298,6 @@ details.team-pick summary { cursor: pointer; }
 .league-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .league-chip { padding: 1px 8px; border-radius: 999px; background: var(--cell-on); font-size: 12px; white-space: nowrap; }
 .league-chip.on { background: var(--accent); color: var(--accent-text); }
+th.sep, td.sep { border-left: 2px solid var(--border); }
+tr.picked td { font-weight: 700; }
+tr.picked td:first-child { box-shadow: inset 4px 0 0 var(--accent); }

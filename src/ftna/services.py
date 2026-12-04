@@ -307,6 +307,119 @@ def price_math(league_id: str | None) -> dict:
             "labels": dict(zip(_GAME_Z, labels)), "corr": {"labels": labels, "matrix": scale["corr"]}}
 
 
+# --- ease: which NBA teams are easiest to put up stats against ---------------------------------
+
+EASE_CATS = [c for c in _GAME_Z if c != "ft%"]  # FT% isn't up to the opponent (as on BasketballMonster)
+_EASE_PCT = {"p/g": "PTS", "3/g": "3PM", "r/g": "REB", "a/g": "AST", "s/g": "STL", "b/g": "BLK", "to/g": "TO"}
+_BASE_POSITIONS = ("PG", "SG", "SF", "PF", "C")
+EASE_POSITIONS = {"PG": {"PG"}, "SG": {"SG"}, "G": {"PG", "SG"}, "SF": {"SF"}, "PF": {"PF"}, "F": {"SF", "PF"}, "C": {"C"}}
+
+
+def _positions() -> dict[str, set[str]]:
+    """Each player's positions (PG/SG/SF/PF/C) by normalized name: Yahoo's eligibility from any saved league's
+    rosters, else the projection file's Pos."""
+    out = {}
+    proj = stats_source._projection_csv()
+    for name, pos in zip(proj["Name"], proj["Pos"].fillna("")):
+        out[_normalize_name(name)] = {p for p in str(pos).split("/") if p in _BASE_POSITIONS}
+    for lg in leagues():
+        for team in (_load_league(lg["id"]) or {}).get("teams", {}).values():
+            for pl in team.get("roster", []):
+                if mine := {p for p in pl.get("eligible_positions") or [] if p in _BASE_POSITIONS}:
+                    out[_normalize_name(pl["name"])] = mine
+    return out
+
+
+def _played_filter(games: pd.DataFrame, cond: dict, all_rows: pd.DataFrame) -> pd.Series:
+    """Rows of games to keep under one condition {name, played}: games against the condition player's team
+    (while he was on it: from the season's start, or his first game after a trade, until he next played for
+    another team) only when he played in them (played true) or only when he didn't (false). Others stay."""
+    key = _normalize_name(cond["name"])
+    his = all_rows[all_rows["norm"] == key].sort_values("game_date")
+    if his.empty:
+        raise KeyError(f"No box scores for {cond['name']}")
+    stints = []  # (team, from, until)
+    for team, first in zip(his["team"], his["game_date"]):
+        if not stints or stints[-1][0] != team:
+            if stints:
+                stints[-1][2] = first
+            stints.append([team, "" if not stints else first, "9999"])
+    on_team = pd.Series(False, index=games.index)
+    for team, start, until in stints:
+        on_team |= (games["opponent"] == team) & (games["game_date"] >= start) & (games["game_date"] < until)
+    played = set(zip(his.loc[his["min"] > 0, "game_date"], his.loc[his["min"] > 0, "team"]))
+    he_played = pd.Series([(d, o) in played for d, o in zip(games["game_date"], games["opponent"])], index=games.index)
+    return ~on_team | (he_played == bool(cond["played"]))
+
+
+def ease(league_id: str | None, position: str | None = None, span: dict | None = None, pool_size: int | None = None,
+         conditions: list[dict] | None = None) -> dict:
+    """Ease tab: how much more (or less) the top players put up against each NBA team.
+
+    The pool: the top pool_size players by Actual $ (default the league's teams x 13), only those eligible at
+    position if one is given. Per player and opponent: his average z per category in games against that team
+    (only games in span, and only those passing every played/didn't-play condition) minus his season average,
+    each game on the game log's scale (_game_scale; FT% left out). A team's number per category is the plain mean
+    over the pool players who faced it, Value the mean of its categories. The % columns: those players' stat
+    against the team over their season average, summed over them (so a 20-point scorer weighs more than a 5)."""
+    lg = _load_league(league_id) if league_id else None
+    nteams = len((lg or {}).get("teams", {})) or 12
+    pool_size = int(pool_size or nteams * ROSTER_SIZE)
+    if position and position not in EASE_POSITIONS:
+        raise ValueError(f"Unknown position {position}")
+    rows = stats_source._all_games().merge(stats_source.matchups(), on=["name", "game_date"], validate="one_to_one")
+    rows = rows.assign(norm=rows["name"].map(_normalize_name))
+    prices = season_prices(nteams)
+    pool = sorted(prices, key=prices.get, reverse=True)[:pool_size]
+    unknown = []
+    if position:
+        pos = _positions()
+        unknown = [k for k in pool if k not in pos or not pos[k]]
+        pool = [k for k in pool if pos.get(k, set()) & EASE_POSITIONS[position]]
+    played = rows[(rows["min"] > 0) & rows["norm"].isin(pool)]
+    stat_cols = ["PTS", "3PM", "REB", "AST", "STL", "BLK", "TO", "FGM", "FGA"]
+    season = played.groupby("norm")[stat_cols].mean()
+    start, end = stats_source.span_dates(span or {})
+    vs = played
+    if start:
+        vs = vs[vs["game_date"] >= start]
+    if end:
+        vs = vs[vs["game_date"] <= end]
+    applied = []
+    for cond in conditions or []:
+        keep = _played_filter(vs, cond, rows)
+        applied.append({"name": cond["name"], "played": bool(cond["played"]), "dropped": int((~keep).sum())})
+        vs = vs[keep]
+    per = vs.groupby(["norm", "opponent"])[stat_cols].mean()
+    counts = vs.groupby("opponent").agg(players=("norm", "nunique"), games=("norm", "size"))
+    base = season.loc[per.index.get_level_values("norm")].set_index(per.index)
+    diff = per - base
+    cats = _game_scale(nteams)["cats"]
+    v = pd.DataFrame(index=per.index)
+    for col in EASE_CATS:
+        c, src = cats[col], _GAME_Z[col]
+        v[col] = c[0] * diff[src[0]] + c[1] * diff[src[1]] if isinstance(src, tuple) else c[0] * diff[src]
+    team_v = v.groupby(level="opponent").mean()
+    sums = per.groupby(level="opponent").sum()
+    base_sums = base.groupby(level="opponent").sum()
+    teams = []
+    for team in team_v.index:
+        pct = {col: (float(sums.at[team, src] / base_sums.at[team, src] - 1) if base_sums.at[team, src] else None)
+               for col, src in _EASE_PCT.items()}
+        teams.append({"team": team, "value": round(float(team_v.loc[team].mean()), 3),
+                      "v": {col: round(float(team_v.at[team, col]), 3) for col in EASE_CATS},
+                      "pct": {k: None if x is None else round(x, 4) for k, x in pct.items()},
+                      "players": int(counts.at[team, "players"]), "games": int(counts.at[team, "games"])})
+    teams.sort(key=lambda t: -t["value"])
+    latest = rows.sort_values("game_date").groupby("norm").last()
+    return {"nteams": nteams, "pool_size": pool_size, "position": position or "", "players": len(pool),
+            "no_position": [latest.at[k, "name"] if k in latest.index else k for k in unknown],
+            "span_dates": [vs["game_date"].min(), vs["game_date"].max()] if len(vs) else [None, None],
+            "labels": {c: _CAT_LABEL[c] for c in EASE_CATS}, "pct_labels": {c: _CAT_LABEL[c] for c in _EASE_PCT},
+            "conditions": applied, "teams": teams,
+            "names": sorted({f"{n} ({t})" for n, t in zip(latest["name"], latest["team"])})}
+
+
 def availability() -> dict:
     """Rare free agents tab: players on a roster in at least one league and free in at least one other, with the
     leagues on each side, his Actual $ and Blend $, ranked by how many leagues roster him."""
