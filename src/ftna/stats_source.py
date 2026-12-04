@@ -175,12 +175,13 @@ def _all_games() -> pd.DataFrame:
 
 
 def matchups() -> pd.DataFrame:
-    """Every box score row's (name, game_date, team, opponent): which NBA team he played for, and against."""
+    """Every box score row's (name, game_date, team, opponent, home): which NBA team he played for, and against,
+    and whether at home."""
     global _matchups
     if _matchups is None:
         con = duckdb.connect(DB_PATH, read_only=True)
         try:
-            _matchups = con.execute("SELECT name, game_date, team, oponent AS opponent FROM boxscores").df()
+            _matchups = con.execute("SELECT name, game_date, team, oponent AS opponent, home FROM boxscores").df()
         finally:
             con.close()
     return _matchups

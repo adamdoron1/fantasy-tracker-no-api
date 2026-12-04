@@ -315,13 +315,14 @@ class EaseBody(BaseModel):
     span: dict | None = None  # as /api/pricing's (kind season/week/2weeks/month/range)
     pool_size: int | None = None  # default the league's teams x 13
     conditions: list[EaseCondition] = []
+    venue: str | None = None  # "home" / "away": only games with the opponent at home / away
 
 
 @app.post("/api/ease")
 def post_ease(body: EaseBody):
     """Ease tab: per NBA team, how much more or less the top players put up against it than usual."""
     return services.ease(body.league_id, body.position, body.span, body.pool_size,
-                         [c.model_dump() for c in body.conditions])
+                         [c.model_dump() for c in body.conditions], body.venue)
 
 
 @app.get("/api/league/{league_id}/team-prices")

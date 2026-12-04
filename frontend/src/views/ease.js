@@ -6,6 +6,8 @@ import { table } from "../table.js";
 
 const POSITIONS = [["", "All positions"], ["PG", "PG"], ["SG", "SG"], ["G", "G (PG or SG)"], ["SF", "SF"], ["PF", "PF"],
   ["F", "F (SF or PF)"], ["C", "C"]];
+// Home / away from the listed team's side: "Home" = games in its arena (a player listed "@SAS" on Set lineups).
+const VENUES = [["", "Home and away"], ["home", "Home"], ["away", "Away"]];
 const SPANS = [["season", "Full season"], ["week", "Past week"], ["2weeks", "Past 2 weeks"], ["month", "Past month"], ["range", "Date range"]];
 
 function getPref(key, fallback) {
@@ -39,6 +41,14 @@ export async function render(el, ctx) {
   const position = h("select", { onchange: remember("ftna.easePos", () => position.value) },
     POSITIONS.map(([v, label]) => h("option", { value: v }, label)));
   position.value = getPref("ftna.easePos", "");
+  const venue = h("select", { onchange: remember("ftna.easeVenue", () => venue.value) },
+    VENUES.map(([v, label]) => h("option", { value: v }, label)));
+  venue.value = VENUES.some(([v]) => v === getPref("ftna.easeVenue", "")) ? getPref("ftna.easeVenue", "") : "";
+  const venueInfo = h("p", { class: "muted small", hidden: true }, "Home / Away is from the side of the team in the row. "
+    + "Home: games in that team's arena (\"vs SAS\" + Home = games in San Antonio; on Set lineups a player listed \"@SAS\"). "
+    + "Away: games where that team visits (\"vs SAS\" + Away = the Spurs on the road; on Set lineups \"vs SAS\" or \"SAS\"). "
+    + "Each player's season average still uses all his games.");
+  const venueInfoButton = h("button", { class: "link", title: "What Home / Away mean", onclick: () => { venueInfo.hidden = !venueInfo.hidden; } }, "ⓘ");
   const spanKind = h("select", { onchange: () => { showRange(); setPref("ftna.easeSpan", spanKind.value); } },
     SPANS.map(([v, label]) => h("option", { value: v }, label)));
   spanKind.value = SPANS.some(([v]) => v === getPref("ftna.easeSpan", "season")) ? getPref("ftna.easeSpan", "season") : "season";
@@ -120,9 +130,11 @@ export async function render(el, ctx) {
     h("div", { class: "card filters" },
       h("div", { class: "controls" },
         h("label", { class: "inline" }, "Position ", position),
+        h("span", { class: "inline" }, venue, venueInfoButton),
         h("label", { class: "inline", title: "Which games against each team count (the season average stays the full season)" }, "Games ", spanKind),
         rangeBox,
         h("label", { class: "inline", title: "How many of the top players by Actual $ (empty = the league's teams x 13)" }, "Top ", poolSize, " players")),
+      venueInfo,
       h("div", { class: "controls" }, addCondition, condBox, nameList,
         h("span", { class: "muted small" }, "Each applies to the games against that player's team (while he was on it); other teams' games stay.")),
       h("div", { class: "controls" }, run, pickBox)),
@@ -134,6 +146,7 @@ export async function render(el, ctx) {
       position: position.value || null,
       span: spanKind.value === "range" ? { kind: "range", start: start.value, end: end.value } : { kind: spanKind.value },
       pool_size: Number(poolSize.value) || null,
+      venue: venue.value || null,
       conditions: conditions.filter((c) => c.name).map((c) => ({ name: c.name, played: c.played })),
     };
     const data = await load(out, () => post("/api/ease", body));
@@ -154,6 +167,7 @@ export async function render(el, ctx) {
     const [first, last] = data.span_dates;
     const notes = [
       `${data.players} players (top ${data.pool_size} by Actual $${data.position ? `, eligible at ${data.position}` : ""}), `
+        + (data.venue ? `only games with each team ${data.venue === "home" ? "at home" : "away"}, ` : "")
         + (first ? `games ${first} to ${last}.` : "no games in this range."),
       ...data.conditions.map((c) => `${c.name} ${c.played ? "played" : "didn't play"}: ${c.dropped} player-games against his team left out.`),
       ...(data.no_position.length ? [`No known position (left out): ${data.no_position.join(", ")}.`] : []),

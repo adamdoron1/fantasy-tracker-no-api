@@ -6,6 +6,7 @@ ScrapedLeague standing in for the Yahoo API.
 import copy
 import json
 import itertools
+import re
 import threading
 import time
 import traceback
@@ -353,20 +354,25 @@ def _played_filter(games: pd.DataFrame, cond: dict, all_rows: pd.DataFrame) -> p
 
 
 def ease(league_id: str | None, position: str | None = None, span: dict | None = None, pool_size: int | None = None,
-         conditions: list[dict] | None = None) -> dict:
+         conditions: list[dict] | None = None, venue: str | None = None) -> dict:
     """Ease tab: how much more (or less) the top players put up against each NBA team.
 
     The pool: the top pool_size players by Actual $ (default the league's teams x 13), only those eligible at
     position if one is given. Per player and opponent: his average z per category in games against that team
     (only games in span, and only those passing every played/didn't-play condition) minus his season average,
-    each game on the game log's scale (_game_scale; FT% left out). A team's number per category is the plain mean
+    each game on the game log's scale (_game_scale; FT% left out). venue "home" / "away": only games with the
+    opponent at home / away (the season mean stays every game). A team's number per category is the plain mean
     over the pool players who faced it, Value the mean of its categories. The % columns: those players' stat
     against the team over their season average, summed over them (so a 20-point scorer weighs more than a 5)."""
     lg = _load_league(league_id) if league_id else None
     nteams = len((lg or {}).get("teams", {})) or 12
     pool_size = int(pool_size or nteams * ROSTER_SIZE)
-    if position and position not in EASE_POSITIONS:
+    # One of EASE_POSITIONS, or a player's own "PG/SG" (eligible at any of them).
+    wanted = EASE_POSITIONS.get(position or "") or set((position or "").split("/"))
+    if position and not wanted <= set(_BASE_POSITIONS):
         raise ValueError(f"Unknown position {position}")
+    if venue not in (None, "", "home", "away"):
+        raise ValueError(f"Unknown venue {venue}")
     rows = stats_source._all_games().merge(stats_source.matchups(), on=["name", "game_date"], validate="one_to_one")
     rows = rows.assign(norm=rows["name"].map(_normalize_name))
     prices = season_prices(nteams)
@@ -375,7 +381,7 @@ def ease(league_id: str | None, position: str | None = None, span: dict | None =
     if position:
         pos = _positions()
         unknown = [k for k in pool if k not in pos or not pos[k]]
-        pool = [k for k in pool if pos.get(k, set()) & EASE_POSITIONS[position]]
+        pool = [k for k in pool if pos.get(k, set()) & wanted]
     played = rows[(rows["min"] > 0) & rows["norm"].isin(pool)]
     stat_cols = ["PTS", "3PM", "REB", "AST", "STL", "BLK", "TO", "FGM", "FGA"]
     season = played.groupby("norm")[stat_cols].mean()
@@ -385,6 +391,8 @@ def ease(league_id: str | None, position: str | None = None, span: dict | None =
         vs = vs[vs["game_date"] >= start]
     if end:
         vs = vs[vs["game_date"] <= end]
+    if venue:  # the opponent at home = the pool player away
+        vs = vs[vs["home"] == (venue == "away")]
     applied = []
     for cond in conditions or []:
         keep = _played_filter(vs, cond, rows)
@@ -412,12 +420,51 @@ def ease(league_id: str | None, position: str | None = None, span: dict | None =
                       "players": int(counts.at[team, "players"]), "games": int(counts.at[team, "games"])})
     teams.sort(key=lambda t: -t["value"])
     latest = rows.sort_values("game_date").groupby("norm").last()
-    return {"nteams": nteams, "pool_size": pool_size, "position": position or "", "players": len(pool),
+    return {"nteams": nteams, "pool_size": pool_size, "position": position or "", "venue": venue or "", "players": len(pool),
             "no_position": [latest.at[k, "name"] if k in latest.index else k for k in unknown],
             "span_dates": [vs["game_date"].min(), vs["game_date"].max()] if len(vs) else [None, None],
             "labels": {c: _CAT_LABEL[c] for c in EASE_CATS}, "pct_labels": {c: _CAT_LABEL[c] for c in _EASE_PCT},
             "conditions": applied, "teams": teams,
             "names": sorted({f"{n} ({t})" for n, t in zip(latest["name"], latest["team"])})}
+
+
+_ease_rank_cache: dict[tuple, dict[str, dict]] = {}
+
+
+def ease_ranks(league_id: str | None, position: str | None = None) -> dict[str, dict]:
+    """Every NBA team's full-season Ease rank (1 = easiest, by Value) for the league's pool, or its players eligible
+    at position; cached until the box scores change. {team: {rank, of, value}}."""
+    games = stats_source._all_games()
+    key = (league_id, position or "", len(games), games["game_date"].max() if len(games) else "")
+    if key not in _ease_rank_cache:
+        teams = ease(league_id, position)["teams"]  # sorted easiest first
+        _ease_rank_cache[key] = {t["team"]: {"rank": i + 1, "of": len(teams), "value": t["value"]}
+                                 for i, t in enumerate(teams)}
+    return _ease_rank_cache[key]
+
+
+def _opponent_team(opponent: str) -> str:
+    """The NBA team in Yahoo's Opp cell ("@LAL", "vs BOS 7:30 pm", "PHI"), "" if none."""
+    m = re.match(r"\s*(?:@|vs\.?)?\s*([A-Z]{2,4})\b", opponent or "")
+    return m.group(1) if m else ""
+
+
+def _lineup_ease(players: list[dict], league_id: str) -> dict[str, dict]:
+    """Set lineups' Game column: per player with a game, the opponent's Ease rank overall and for his positions."""
+    if not stats_source.has_boxscores():
+        return {}
+    pos = _positions()
+    out = {}
+    for p in players:
+        team = _opponent_team(p.get("opponent", ""))
+        if not team:
+            continue
+        have = pos.get(_normalize_name(names.to_stats_name(p["name"])), set())
+        mine = "/".join(x for x in _BASE_POSITIONS if x in have)
+        overall = ease_ranks(league_id).get(team)
+        by_pos = ease_ranks(league_id, mine).get(team) if mine else None
+        out[p["player_id"]] = {"team": team, "all": overall, "pos": mine, "by_pos": by_pos}
+    return out
 
 
 def availability() -> dict:
@@ -550,6 +597,7 @@ def clear_caches() -> None:
     _lineup_price_cache.clear()
     _trend_cache.clear()
     _game_scale_cache.clear()
+    _ease_rank_cache.clear()
 
 
 def _player_data(end_date: str, num_teams: int, weight: float | None = None) -> tuple:
@@ -1338,12 +1386,14 @@ def balance_plans(date: str | None) -> dict:
                                                     "trigger", "trigger_name", "also", "state", "auto")}
                              for w in watch.for_lineup(lg["league_id"], date)]
         entry["players"] = []
+        lineup_ease = _lineup_ease(players, lg["league_id"])
         for p in players:
             key = _normalize_name(names.to_stats_name(p["name"]))
             entry["players"].append(
                 {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr", "ris")}
                 | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
-                   "price": price.get(key), "punt_price": punt_price.get(key) if punts else None})
+                   "price": price.get(key), "punt_price": punt_price.get(key) if punts else None,
+                   "ease": lineup_ease.get(p["player_id"])})
         if h2h:
             entry["slots"] = [
                 {"slot": s, "count": n, "played": None, "max": None, "today": result_plan["games"].get(s, 0)}

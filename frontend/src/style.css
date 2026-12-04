@@ -301,3 +301,4 @@ details.team-pick summary { cursor: pointer; }
 th.sep, td.sep { border-left: 2px solid var(--border); }
 tr.picked td { font-weight: 700; }
 tr.picked td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
+.ease-badge { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 12px; }

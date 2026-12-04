@@ -27,6 +27,15 @@ const pct = (v) => `${(100 * v).toFixed(1)}%`;
 
 // quiet: re-plan in place (after a do-not-roster change) without the "Loading…" placeholder, which
 // shrinks the page and scrolls it back to the top.
+// The opponent's Ease rank (1 = easiest), green for the easy ones, red for the hard.
+function easeBadge(r, who, team) {
+  if (!r) return null;
+  const t = (r.of + 1 - 2 * r.rank) / (r.of - 1);
+  const style = `background: ${t < 0 ? `rgba(220, 70, 70, ${(-0.5 * t).toFixed(2)})` : `rgba(40, 170, 90, ${(0.5 * t).toFixed(2)})`}`;
+  return h("span", { class: "ease-badge", style, title: `vs ${team}: ${r.rank} of ${r.of} in ease for ${who === "all" ? "all top players" : who} `
+    + `(Value ${r.value > 0 ? "+" : ""}${r.value.toFixed(2)})` }, `${who === "all" ? "" : `${who} `}#${r.rank} (${r.value > 0 ? "+" : ""}${r.value.toFixed(2)})`);
+}
+
 export async function renderBalance(el, { quiet = false } = {}) {
   chosenDate = chosenDate || today();
   chosenLeague = chosenLeague ?? savedLeague();
@@ -252,7 +261,9 @@ function leagueCard(l, redraw) {
       { key: "name", label: "Player", player: true,
         render: (p) => (p.ghost ? `${p.name} (if ${p.when})` : p.dnr ? `${p.name} (do not roster)`
           : p.watched ? `${p.name} (unless ${p.watched})` : p.name) },
-      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.opponent || (p.playing ? "yes" : "")) },
+      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.ease ? h("span", { class: "nowrap" }, p.opponent, easeBadge(p.ease.all, "all", p.ease.team),
+          p.ease.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null) : p.opponent || (p.playing ? "yes" : "")),
+        title: "Ease tab's full-season rank of the opponent (1 = easiest to put up stats against, of 30): for all top players, then for his positions" },
       { key: "z", label: "z", cls: "num", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "price", label: "Actual $", cls: "num", render: (p) => money(p.price),
         title: "What he has been worth so far: season stats only, no projection or player weights. Past the top 120 it keeps going under $1 and negative.",

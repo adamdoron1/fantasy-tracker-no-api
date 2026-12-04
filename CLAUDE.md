@@ -102,10 +102,12 @@ extension (the Yahoo API is closed). See README.md for the flow.
   ease rankings): pool = top N by Actual $ (default league teams x 13), optionally one position (`_positions`: Yahoo eligibility
   from saved rosters, else the projection CSV's Pos). Per pool player and opponent: (his mean stats vs that team - his season mean)
   through `_game_scale`'s lines (no constant; FT% left out); a team's number = plain mean over the players who faced it, Value = mean
-  of the categories; % columns = their summed stat vs the team / summed season means - 1. The span picks the games vs each team (the
+  of the categories; % columns = their summed stat vs the team / summed season means - 1. The span and venue (opponent at home / away) pick the games vs each team (the
   season mean stays full season). Conditions {name, played}: games against that player's team (his stints, `_played_filter`) kept
   only when he did / didn't play. Opponents come from `stats_source.matchups()` (team/oponent of each box score row).
   "Highlight teams" (client-side, `ftna.easeHighlight`): picked teams' rows bold, kept across filter changes.
+  Set lineups' Game column shows the opponent's full-season Ease rank (1 = easiest of 30) overall and for the player's own
+  positions (`services._lineup_ease`, `ease_ranks` cached per league/position until the box scores change; `position` may be "PG/SG").
 - Price math tab (`services.price_math`, `/api/price-math`, `views/pricemath.js`, under "Less interesting features"): Actual $'s
   pool (top nteams x 13 by total z) mean and std per category, read back from `_game_scale`'s exact lines (coefficient = 1/std;
   percentages: pool % and impact std), a game of zeros (each line's constant; 0/0 = pool %, so FG%/FT% z = 0), the pool's z correlation matrix, and the z / $ one event adds to a game's line

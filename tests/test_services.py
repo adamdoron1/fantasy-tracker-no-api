@@ -456,6 +456,11 @@ def test_ease_is_each_pool_players_z_against_a_team_minus_his_season_mean_averag
     late = services.ease(None, span={"kind": "range", "start": DAYS[1]})
     assert {t["team"] for t in late["teams"]} == {"BBB", "CCC"}
     assert {t["team"]: t["v"] for t in late["teams"]}["BBB"] == by["BBB"]["v"]
+    # Venue: the fixture's players are all at home, so their opponents are all away.
+    assert services.ease(None, venue="away")["teams"] == out["teams"]
+    assert services.ease(None, venue="home")["teams"] == []
+    with pytest.raises(ValueError):
+        services.ease(None, venue="neutral")
 
 
 def test_ease_position_comes_from_yahoo_rosters_then_the_projection_file(pool: None):
@@ -484,6 +489,23 @@ def test_ease_played_condition_keeps_only_games_against_his_team_with_or_without
     with pytest.raises(KeyError):
         services.ease(None, conditions=[{"name": "Nobody Here", "played": True}])
 
+
+
+def test_lineup_ease_ranks_the_opponent_overall_and_for_his_positions(monkeypatch: pytest.MonkeyPatch):
+    insert_rows(ease_rows(["AAA", "BBB", "CCC"], bump={"AAA": 6}))
+    save_league("L1", {"1": [pname(3)], "2": [pname(4)]})  # Yahoo: PG
+    assert [services._opponent_team(o) for o in ("@AAA", "vs BBB 7:30 pm", "CCC", "")] == ["AAA", "BBB", "CCC", ""]
+    players = [{"player_id": "1", "name": pname(3), "opponent": "@AAA"}, {"player_id": "2", "name": pname(4), "opponent": "BBB"},
+               {"player_id": "3", "name": pname(5), "opponent": "CCC"}, {"player_id": "4", "name": pname(6), "opponent": ""}]
+    out = services._lineup_ease(players, "L1")
+    assert set(out) == {"1", "2", "3"}  # no game, no rank
+    assert out["1"]["all"] == {"rank": 1, "of": 3, "value": services.ease("L1")["teams"][0]["value"]}
+    rank = lambda pos, team: [t["team"] for t in services.ease("L1", position=pos)["teams"]].index(team) + 1  # noqa: E731
+    assert out["1"]["pos"] == "PG" and out["1"]["by_pos"]["rank"] == rank("PG", "AAA")
+    assert out["2"]["by_pos"]["rank"] == rank("PG", "BBB")
+    assert out["3"]["pos"] == "" and out["3"]["by_pos"] is None and out["3"]["all"]["rank"] == rank(None, "CCC")
+    monkeypatch.setattr(services, "ease", lambda *a, **k: pytest.fail("ranks should come from the cache"))
+    assert services._lineup_ease(players, "L1") == out
 
 # --- roster-if-starting watchers ------------------------------------------------------------
 
