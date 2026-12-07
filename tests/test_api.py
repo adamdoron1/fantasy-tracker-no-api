@@ -243,7 +243,7 @@ def test_watcher_takes_more_conditions(client, monkeypatch):
     calls = recorder(monkeypatch, watch, "add", {"id": "w1"})
     more = [{"trigger_name": "Joel Embiid", "trigger_team": "PHI"}]
     client.post("/api/watchers", json={**WATCHER, "also": more})
-    assert calls[0][0]["also"] == [{**more[0], "trigger": "out"}]
+    assert calls[0][0]["also"] == [{**more[0], "trigger": "out", "join": "and"}]
     client.post("/api/watchers", json=WATCHER)
     assert calls[1][0]["also"] == []
     bad = {**WATCHER, "also": [{"trigger_name": "Joel Embiid"}]}  # no team
@@ -259,7 +259,7 @@ def test_watcher_without_a_required_field_is_422(client, monkeypatch, missing):
 
 
 def test_watcher_list_and_management(client, monkeypatch):
-    recorder(monkeypatch, watch, "watchers", [{"id": "w1"}])
+    recorder(monkeypatch, watch, "listing", [{"id": "w1"}])
     reorder = recorder(monkeypatch, watch, "reorder", [{"id": "w1"}])
     remove = recorder(monkeypatch, watch, "remove", [])
     clear_past = recorder(monkeypatch, watch, "clear_past", [])

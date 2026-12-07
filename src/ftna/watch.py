@@ -12,9 +12,10 @@ Auto-bench (one switch for every league) reads my team page in each league every
 game days and sends a starter to the bench when Yahoo changes him to Out (from healthy or
 questionable at the previous check) before his game starts. A player already Out when first seen is left alone.
 
-A watcher can have more conditions ("also": [{trigger_name, trigger_team, trigger}]): it acts only once
-the latest check of every one of them holds ("if X is out and Y is out, move A in"). The watcher's own
-trigger fields are its first condition, so one without "also" works as before.
+A watcher can have more conditions ("also": [{trigger_name, trigger_team, trigger, join}]), each joined to the
+one before by "and" (the default) or "or"; "and" binds tighter, so A and B or C = (A and B) or C. It acts once
+the latest checks make one of those "or" groups hold in full ("if X and Y are out, or Z is, move A in"). The
+watcher's own trigger fields are its first condition, so one without "also" works as before.
 
 Watchers are saved in data/watchers.json (auto-bench in data/autobench.json), so they survive a backend restart; checks only run
 while the backend runs, and the change only goes through while Chrome (with the extension) is open.
@@ -190,8 +191,25 @@ def lineup_status(name: str, team: str, lineups: dict[str, dict]) -> tuple[bool 
 
 
 def conditions(w: dict) -> list[dict]:
-    """The watcher's conditions, all of which must hold: its own trigger fields, then "also"."""
+    """The watcher's conditions: its own trigger fields, then "also" (see groups for how they combine)."""
     return [w, *(w.get("also") or [])]
+
+
+def groups(w: dict) -> list[list[dict]]:
+    """The conditions split at each "or": the watcher acts once every condition of one group holds."""
+    first, *more = conditions(w)
+    out: list[list[dict]] = [[first]]
+    for c in more:
+        if c.get("join") == "or":
+            out.append([c])
+        else:
+            out[-1].append(c)
+    return out
+
+
+def _clean_also(also: list[dict]) -> list[dict]:
+    """Extra conditions as saved: the condition keys and how each joins the one before ("and" / "or")."""
+    return [{k: c[k] for k in CONDITION_KEYS} | {"join": "or" if c.get("join") == "or" else "and"} for c in also]
 
 
 def _fetch_id(w: dict, i: int) -> str:
@@ -203,8 +221,14 @@ def _describe_one(c: dict) -> str:
     return f"{c['trigger_name']} {LINEUP_TRIGGERS.get(c['trigger']) or 'is ruled out'}"
 
 
+def _describe_group(g: list[dict], bracket: bool) -> str:
+    text = " and ".join(_describe_one(c) for c in g)
+    return f"({text})" if bracket and len(g) > 1 else text
+
+
 def describe(w: dict) -> str:
-    return " and ".join(_describe_one(c) for c in conditions(w))
+    gs = groups(w)
+    return " or ".join(_describe_group(g, len(gs) > 1) for g in gs)
 
 
 def _fire_if_all_met(w: dict, news: str) -> None:
@@ -216,12 +240,15 @@ def _fire_if_all_met(w: dict, news: str) -> None:
             w["state"] = "triggered"
             _log(w, f"{news}; {move}")
         return
-    if all(c.get("met") for c in conds):
+    gs = groups(w)
+    held = next((g for g in gs if all(c.get("met") for c in g)), None)
+    if held is not None:
         w["state"] = "triggered"
-        _log(w, f"{news}; all {len(conds)} conditions hold, {move}")
+        why = f"all {len(conds)} conditions hold" if len(gs) == 1 else f"{_describe_group(held, False)}"
+        _log(w, f"{news}; {why}, {move}")
     elif news:
-        waiting = [_describe_one(c) for c in conds if not c.get("met")]
-        _log(w, f"{news}; still waiting for: {' and '.join(waiting)}")
+        waiting = [_describe_group([c for c in g if not c.get("met")], len(gs) > 1) for g in gs]
+        _log(w, f"{news}; still waiting for: {' or '.join(waiting)}")
 
 
 def game_start(nba_team: str, date: str) -> tuple[datetime | None, str]:
@@ -328,6 +355,9 @@ def check(w: dict) -> dict:
     conds = conditions(w)
     if len(conds) > MAX_CONDITIONS:
         errors.append(f"At most {MAX_CONDITIONS} conditions")
+    for c in w.get("also") or []:
+        if c.get("join", "and") not in ("and", "or"):
+            errors.append(f"Join conditions with \"and\" or \"or\", not {c['join']!r}")
     seen = set()
     for c in conds:
         if not c.get("trigger_name", "").strip():
@@ -368,34 +398,131 @@ def check(w: dict) -> dict:
     until = (f"{_hm(deadline)}, when {w['bench_name']}'s game starts and locks him in {w['slot']}"
              if deadline is not None and deadline != start else f"{_hm(deadline)}, when {w['player_name']}'s game starts"
              if deadline is not None else "")
+    never: dict[int, str] = {}  # id(condition) -> why it can never hold in time
     for c in conds:
         if c.get("trigger") not in LINEUP_TRIGGERS or deadline is None or c.get("trigger_team") not in yp.NBA_TEAM_IDS:
             continue
         t_start, _ = game_start(c["trigger_team"], w["date"])
         if t_start is None:
-            errors.append(f"{c['trigger_team']} has no game on {w['date']}")
+            never[id(c)] = f"{c['trigger_team']} has no game on {w['date']}"
         elif t_start - VERIFY_BEFORE >= deadline:
-            errors.append(f"{c['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
-                          f"({_hm(t_start)}), too late: this watcher can only act until {until}")
+            never[id(c)] = (f"{c['trigger_team']}'s lineup is confirmed about 30 minutes before its game "
+                            f"({_hm(t_start)}), too late: this watcher can only act until {until}")
         elif t_start - VERIFY_BEFORE > deadline - timedelta(minutes=10):
             warnings.append(f"{c['trigger_team']}'s lineup is usually confirmed around {_hm(t_start - VERIFY_BEFORE)}, "
                             f"close to {until}: it may be too late")
+    # With "or", a group that can never hold only matters if every group is like that.
+    gs = groups(w)
+    dead = [g for g in gs if any(id(c) in never for c in g)]
+    for g in dead:
+        for c in g:
+            if id(c) in never:
+                (errors if len(dead) == len(gs) else warnings).append(
+                    never[id(c)] + ("" if len(dead) == len(gs) else
+                                    f" (so \"{_describe_group(g, False)}\" can't trigger it; the other \"or\" conditions still can)"))
     with _lock:
+        clashes = [(o, why) for o in _group(w) if (why := _clash(w, o))]
         conflicts = [{"id": o["id"], "text": f"{describe(o)} → {_move_text(o)}: {why}"
-                      + (" (already done)" if o["state"] == "done" else "")}
-                     for o in _group(w) if (why := _clash(w, o))]
+                      + (" (already done)" if o["state"] == "done" else "")} for o, why in clashes]
+        scenarios = _scenarios(w, start, deadline, clashes, False)
     return {"errors": errors, "warnings": warnings, "conflicts": conflicts,
-            "deadline": deadline.isoformat() if deadline else None}
+            "deadline": deadline.isoformat() if deadline else None, "scenarios": scenarios}
+
+
+def _scenarios(w: dict, start: datetime | None, deadline: datetime | None, clashes: list[tuple[dict, str]],
+               added: bool) -> list[str]:
+    """What the watcher will do in each case, in plain words (the ⓘ button). start: his game's start; deadline: when
+    the watcher stops (earlier if the benched player's game is); clashes: [(other watcher, why)]."""
+    me = w["player_name"]
+    until = _hm(deadline) if deadline else "his game starts"
+    out = []
+    if w.get("permanent"):
+        team = w["nba_team"]
+        made = ("Permanent: a watcher like this is made" if w["permanent"] == "new"
+                else f"Made from {me}'s permanent watcher (Set lineups): one is made")
+        out.append(f"{made} for every day {team} plays, when that day is planned on Set lineups, until you untick it there. "
+                   f"Each day's acts until that day's {team} game starts"
+                   + (f" ({w['date']}'s, the one below: {until})." if deadline else ".")
+                   + " The times below are for that day.")
+    elif w.get("auto") == "ris":
+        out.append(f"Made by \"roster if starting\" on Set lineups for {me}; the plan keeps it up to date.")
+    yahoo = [c for c in conditions(w) if c["trigger"] in TRIGGERS]
+    bbm = [c for c in conditions(w) if c["trigger"] in LINEUP_TRIGGERS]
+    how = []
+    if yahoo:
+        how.append(f"looks up {', '.join(c['trigger_name'] for c in yahoo)} on Yahoo every {w.get('every_min') or 2:g} minutes "
+                   "(an injury status set by Yahoo)")
+    if bbm:
+        how.append(f"reads BasketballMonster's lineups for {', '.join(c['trigger_name'] for c in bbm)}; only a verified "
+                   "lineup counts, which teams confirm about 30 minutes before tip-off")
+    out.append(f"Until {until} it {' and '.join(how)}.")
+    move = (f"sends {me} to the bench (nothing else moves)" if w["slot"] == "BN"
+            else f"moves {me} into {_target(w)}")
+    gs = groups(w)
+    if len(gs) == 1 and len(gs[0]) == 1:
+        out.append(f"If {_describe_one(gs[0][0])} → it {move}.")
+    else:
+        for g in gs:
+            out.append(f"If {_describe_group(g, False)}"
+                       + (" (all at their latest checks)" if len(g) > 1 else "") + f" → it {move}.")
+        if len(gs) > 1:
+            out.append("Any one of those is enough; it acts once, on the first that holds.")
+        if any(len(g) > 1 for g in gs):
+            out.append("Conditions joined by \"and\" must hold together: one that stops holding (e.g. back to healthy) "
+                       "has to hold again.")
+    if w["slot"] not in ("BN", ANY_SLOT):
+        if w.get("bench_id"):
+            out.append(f"Then {w['bench_name']} goes to the bench, if he's still in {w['slot']} then.")
+        else:
+            out.append(f"The {w['slot']} spot was empty when it was made; if one still is, he just goes in.")
+        out.append(f"If that spot has been filled since, it fits {me} in like \"any open spot\" (below).")
+    if w["slot"] != "BN":
+        out.append("Any open spot: an empty spot he can play; else it moves players with a game between spots to make "
+                   "room, or benches a player without a game that day. Never a player who plays. Fewest changes win.")
+        out.append(f"If there's no such spot, nothing is sent: it keeps watching and tries again when its conditions hold "
+                   f"at a later check, until {until}.")
+        out.append(f"If {me} is already in an active spot by then, nothing is sent.")
+    if start and deadline and deadline != start:
+        out.append(f"{w['bench_name']}'s game starts first: once it does he's locked in {w['slot']}, so the watcher stops then.")
+    out.append(f"If nothing holds by {until}, it ends and nothing changes (it moves to the archive).")
+    for o, why in clashes:
+        if not added:
+            who = "you choose which one wins when adding it"
+        elif _priority(w) < _priority(o):
+            who = "this one has the higher priority: it wins, and replaces the other's player if the other ran first"
+        else:
+            who = "the other has the higher priority: if it ran first, this one is skipped"
+        out.append(f"It clashes with \"{describe(o)} → {_move_text(o)}\" ({why}): {who}.")
+    out.append("The change needs the backend running and Chrome open with the extension; if it can't be sent before "
+               f"{until}, the watcher fails.")
+    return out
+
+
+def listing() -> list[dict]:
+    """Every watcher, with its scenarios (the Watchers tab's ⓘ)."""
+    with _lock:
+        out = []
+        for w in _load():
+            clashes = [(o, why) for o in _group(w) if (why := _clash(w, o))] if w["state"] in ACTIVE else []
+            said = _scenarios(w, datetime.fromisoformat(w["game_start"]), _deadline(w), clashes, True)
+            if w["state"] in FINAL:
+                ended = {"done": "made its change", "failed": "failed", "skipped": "was skipped (a higher-priority watcher won)",
+                         "expired": "ended without acting (its game started)"}[w["state"]]
+                said = [f"It {ended}; its last event: {(w.get('log') or ['none'])[-1]}. What it was set to do:", *said]
+            out.append({**w, "scenarios": said})
+        return out
 
 
 def add(w: dict, place: str | None = None) -> dict:
     """w: league_id, team_id, date, player_id, player_name, nba_team, player_status, slot, bench_id,
     bench_name, bench_team, bench_locked, trigger_name, trigger_team, trigger, every_min, and optionally
-    also (more conditions: [{trigger_name, trigger_team, trigger}]).
+    also (more conditions: [{trigger_name, trigger_team, trigger, join ("and" / "or")}]).
     place: where it goes among the watchers it clashes with: "first" (it wins) or "last"."""
-    w = {**w, "also": [{k: c[k] for k in CONDITION_KEYS} for c in w.get("also") or []]}
+    w = {**w, "also": _clean_also(w.get("also") or [])}
     if not w["also"]:
         del w["also"]
+    if not w.get("permanent"):
+        w.pop("permanent", None)
     result = check(w)
     if result["errors"]:
         raise ValueError("; ".join(result["errors"]))
@@ -490,6 +617,130 @@ def sync_auto(league_id: str, date: str, wanted: list[dict]) -> list[str]:
         except ValueError as e:
             what = "bench-if-not-starting" if w["slot"] == "BN" else "starting"
             problems.append(f"{w['player_name']}: no {what} watcher ({e})")
+    return problems
+
+
+# --- permanent watchers: one set up on Set lineups, recreated every day his team plays ----------
+
+PERM_PATH = DATA_DIR / "permanent_watchers.json"
+PERM_SLOTS = (ANY_SLOT, "BN")  # who holds a given spot changes from day to day: only these make sense every day
+
+
+def _perm_load() -> dict[str, list[dict]]:
+    """{league_id: [{id, player_id, player_name, nba_team, slot, conditions, every_min}]}"""
+    try:
+        return json.loads(PERM_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def permanent(league_id: str | None = None) -> list[dict]:
+    lists = _perm_load()
+    return [t for lid, ts in lists.items() if league_id in (None, lid) for t in ts]
+
+
+def _off_team(conds: list[dict], nba_team: str, known: dict[str, str]) -> list[dict]:
+    """The conditions about a player of another NBA team (his team as the box scores / Yahoo rosters know it,
+    else as given): on a day only one of the two teams plays, such a condition can't be checked in time."""
+    return [c for c in conds if (known.get(c["trigger_name"].strip()) or c["trigger_team"]) != nba_team]
+
+
+def permanent_errors(t: dict) -> list[str]:
+    """Why the template can't be a permanent watcher: it has to make sense on every day his team plays, so
+    every condition must be about a player of his own NBA team (who plays exactly when he does)."""
+    errors = []
+    conds = t.get("conditions") or []
+    if not conds:
+        errors.append("Add at least one condition")
+    if len(conds) > MAX_CONDITIONS:
+        errors.append(f"At most {MAX_CONDITIONS} conditions")
+    if t.get("slot") not in PERM_SLOTS:
+        errors.append("A permanent watcher can only move him into any open spot or to the bench "
+                      "(who holds a given spot changes every day)")
+    for c in conds:
+        if not c.get("trigger_name", "").strip():
+            errors.append("Name the player of every condition")
+        elif c.get("trigger") not in TRIGGERS and c.get("trigger") not in LINEUP_TRIGGERS:
+            errors.append(f"Unknown condition {c.get('trigger')!r}")
+        elif c.get("trigger_team") not in yp.NBA_TEAM_IDS:
+            errors.append(f"Pick {c['trigger_name']}'s NBA team")
+    if errors:
+        return errors
+    known = player_teams()
+    for c in _off_team(conds, t["nba_team"], known):
+        team = known.get(c["trigger_name"].strip()) or c["trigger_team"]
+        errors.append(f"{c['trigger_name']} plays for {team}, not {t['player_name']}'s {t['nba_team']}: on days only one "
+                      "of them plays this condition can't be checked, so it can't be permanent (use a one-time watcher)")
+    return errors
+
+
+def add_permanent(league_id: str, t: dict) -> list[dict]:
+    """t: player_id, player_name, nba_team, slot (ANY / BN), conditions [{trigger_name, trigger_team, trigger}],
+    every_min. One per player per league (a new one replaces his old one). Returns the league's list."""
+    t = {k: t[k] for k in ("player_id", "player_name", "nba_team", "slot")} | {
+        "conditions": [{k: c[k] for k in CONDITION_KEYS} for c in (t.get("conditions") or [])[:1]]
+        + _clean_also((t.get("conditions") or [])[1:]),
+        "every_min": max(1.0, float(t.get("every_min") or 2))}
+    errors = permanent_errors(t)
+    if errors:
+        raise ValueError("; ".join(errors))
+    remove_permanent(league_id, t["player_id"])
+    with _lock:
+        lists = _perm_load()
+        lists.setdefault(league_id, []).append({"id": uuid.uuid4().hex[:8], **t, "created": _now()})
+        PERM_PATH.write_text(json.dumps(lists, indent=1, ensure_ascii=False), encoding="utf-8")
+    return permanent(league_id)
+
+
+def remove_permanent(league_id: str, player_id: str) -> list[dict]:
+    """Drop his permanent watcher, and its watchers still waiting (one that already acted stays)."""
+    with _lock:
+        lists = _perm_load()
+        gone = {t["id"] for t in lists.get(league_id, []) if t["player_id"] == player_id}
+        if gone:
+            lists[league_id] = [t for t in lists[league_id] if t["id"] not in gone]
+            if not lists[league_id]:
+                del lists[league_id]
+            PERM_PATH.write_text(json.dumps(lists, indent=1, ensure_ascii=False), encoding="utf-8")
+            _load()[:] = [w for w in _load() if not (w.get("permanent") in gone and w["state"] == "watching")]
+            _save()
+    return permanent(league_id)
+
+
+def sync_permanent(league_id: str, team_id: str, date: str, players: list[dict]) -> list[str]:
+    """The day's watchers from the league's permanent ones. players: the lineup as read (player_id, name,
+    nba_team, status, playing, locked). A permanent watcher gets one watcher a day, made once his game is on the
+    plan and kept whatever happens to it; none when he has no game, his game started, he left the roster, or a
+    condition's player is no longer on his team (a trade: reported). Returns why some weren't made."""
+    by_id = {p["player_id"]: p for p in players}
+    templates = permanent(league_id)
+    known = player_teams() if templates else {}
+    with _lock:
+        mine = [w for w in _load() if w["league_id"] == league_id and w["date"] == date and w.get("permanent")]
+        have = {w["permanent"] for w in mine}
+        ids = {t["id"] for t in templates}
+        stale = [w["id"] for w in mine if w["state"] == "watching" and w["permanent"] not in ids]
+        if stale:
+            _load()[:] = [w for w in _load() if w["id"] not in stale]
+            _save()
+    problems = []
+    for t in templates:
+        p = by_id.get(t["player_id"])
+        if t["id"] in have or p is None or not p.get("playing") or p.get("locked"):
+            continue
+        conds = t["conditions"]
+        if off := _off_team(conds, p["nba_team"], known):
+            problems.append(f"{p['name']}: permanent watcher not set today, {', '.join(c['trigger_name'] for c in off)} "
+                            f"isn't on his team ({p['nba_team']}) any more")
+            continue
+        first, *more = conds
+        try:
+            add({"league_id": league_id, "team_id": team_id, "date": date, "player_id": p["player_id"],
+                 "player_name": p["name"], "nba_team": p["nba_team"], "player_status": p.get("status") or "",
+                 "slot": t["slot"], "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
+                 **{k: first[k] for k in CONDITION_KEYS}, "also": more, "every_min": t["every_min"], "permanent": t["id"]}, place="last")
+        except ValueError as e:
+            problems.append(f"{p['name']}: no permanent watcher today ({e})")
     return problems
 
 

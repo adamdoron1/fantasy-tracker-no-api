@@ -218,7 +218,58 @@ export async function render(el, { leagueId }) {
     );
   }
 
+  // Punt fit: each team's punts and the players on it who don't gain under them (they may be cheap to get).
+  const fitOut = h("div");
+  const gapSd = h("input", { type: "number", min: 0, step: 0.25, value: 0.75, class: "narrow" });
+  const lowZ = h("input", { type: "number", max: 0, step: 0.1, value: -0.6, class: "narrow" });
+  const showAll = h("input", { type: "checkbox", onchange: () => fitData && drawFit() });
+  let fitData = null;
+  const money = (v) => (v == null ? "" : `${v < 0 ? "-" : ""}$${Math.abs(v).toFixed(1)}`);
+  const puntText = (pt) => {
+    const z = pt.mean_z == null ? "" : `mean z ${pt.mean_z > 0 ? "+" : ""}${pt.mean_z.toFixed(2)}`;
+    if (!pt.last) return `${pt.label} (${z})`;
+    const v = (x) => (pt.cat.endsWith("%") ? x.toFixed(3) : x.toFixed(2));
+    return `${pt.label} (last: ${v(pt.last.value)} vs next ${v(pt.last.next)}, ${pt.last.gap_sd.toFixed(1)} sd${z ? `; ${z}` : ""})`;
+  };
+  function drawFit() {
+    const res = fitData;
+    if (!res.teams.length) return fitOut.replaceChildren(message("No team is punting anything by these rules."));
+    fitOut.replaceChildren(
+      ...(res.standings ? [] : [h("p", { class: "muted small" }, "No per-game standings for this league: only the mean z rule applies.")]),
+      ...res.teams.map((t) => {
+        const rows = showAll.checked ? t.players : t.players.filter((p) => !p.fits);
+        return h("div", { class: "card" },
+          h("h3", {}, t.mine ? `${t.team} (my team)` : t.team),
+          h("p", { class: "small" }, "Punting ", t.punts.map(puntText).join(" · ")),
+          rows.length ? table(rows, [
+            { key: "name", label: "Player", player: true },
+            { key: "actual", label: "Actual $", cls: "num", render: (r) => money(r.actual) },
+            { key: "punt", label: "Under the punt", cls: "num", render: (r) => money(r.punt) },
+            { key: "gain", label: "Change", cls: "num strong", render: (r) => `${r.gain > 0 ? "+" : ""}${r.gain.toFixed(1)}`,
+              style: (r) => (r.fits ? "color: var(--ok)" : "color: var(--error)") },
+            { key: "fits", label: "", render: (r) => (r.fits ? "fits" : "doesn't fit") },
+          ]) : message("Everyone on it gains under the punt."));
+      }));
+  }
+  async function findFit() {
+    const q = `gap_sd=${Math.max(0, Number(gapSd.value) || 0)}&low_z=${Number(lowZ.value) || 0}`;
+    fitData = await load(fitOut, () => get(`/api/league/${leagueId}/punt-fit?${q}`));
+    if (fitData) drawFit();
+  }
+
   el.replaceChildren(
+    h("div", { class: "view-head" }, h("h2", {}, "Punt fit")),
+    h("p", { class: "muted small" },
+      "Teams that punt a category, and their players who don't fit it: priced under the team's punts (Actual $ with those categories "
+      + "left out) they're worth no more than usual, so their value goes to waste there. A team punts a category when it's last per game "
+      + "in the standings by a clear gap (in standard deviations of the other teams' values), or when its roster's mean z there (Team z, "
+      + "plain mean) is very low. Season stats only, no projection."),
+    h("div", { class: "controls" },
+      h("label", { class: "inline", title: "How far behind the next-to-last team, in standard deviations of the other teams" }, "Last by ≥ ", gapSd, " sd"),
+      h("label", { class: "inline", title: "A roster's plain mean z in the category at or below this also counts as a punt" }, "or mean z ≤ ", lowZ),
+      h("label", { class: "inline" }, showAll, " show players who fit too"),
+      h("button", { onclick: findFit }, "Find")),
+    fitOut,
     h("div", { class: "view-head" }, h("h2", {}, "Trade ideas")),
     h("p", { class: "muted small" },
       "Trades whose sides are within a price gap (Pricing tab prices, no punts) and that raise both teams' projected roto points. "
@@ -239,4 +290,5 @@ export async function render(el, { leagueId }) {
   );
   showCurrent();
   drawChart();
+  findFit();
 }

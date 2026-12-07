@@ -1028,8 +1028,62 @@ def test_add_keeps_only_the_condition_fields_and_drops_an_empty_list():
     watch.add(body(also=[{"trigger_name": "Joel Embiid", "trigger_team": "PHI", "trigger": "out", "met": True}]))
     watch.add(body(player_id="9", player_name="Someone Else", slot="SG", also=[]))
     first, second = saved()
-    assert first["also"] == also(("Joel Embiid", "PHI", "out"))
+    assert first["also"] == [{**c, "join": "and"} for c in also(("Joel Embiid", "PHI", "out"))]
     assert "also" not in second
+
+
+# --- "or" between conditions ("and" binds tighter) and the ⓘ scenarios --------------------------------
+
+def test_groups_split_at_or_and_describe_brackets_them():
+    w = body(also=[{"trigger_name": "Jaylen Brown", "trigger_team": "BOS", "trigger": "out"},
+                   {"trigger_name": "Joel Embiid", "trigger_team": "PHI", "trigger": "out", "join": "or"}])
+    assert [[c["trigger_name"] for c in g] for g in watch.groups(w)] == [["Jayson Tatum", "Jaylen Brown"], ["Joel Embiid"]]
+    assert watch.describe(w) == "(Jayson Tatum is ruled out and Jaylen Brown is ruled out) or Joel Embiid is ruled out"
+
+
+def test_or_fires_on_either_condition():
+    watch._load().append(stored("w", "watching", 1, also=[{**also(("Jaylen Brown", "BOS", "out"))[0], "join": "or"}]))
+    page = fixture_text("watch_players_search.html")  # Tatum O, Brown GTD
+    watch.page("w+1", 200, page)  # Brown GTD: not out
+    assert by_id("w")["state"] == "watching"
+    watch.page("w", 200, page)  # Tatum O: enough on its own
+    assert by_id("w")["state"] == "triggered"
+    assert by_id("w")["log"][-1].endswith("Jayson Tatum is ruled out, moving Jalen Brunson to PG")
+
+
+def test_and_binds_tighter_than_or():
+    """Tatum and Brown, or Embiid: Tatum out alone isn't enough."""
+    watch._load().append(stored("w", "watching", 1, also=[
+        *also(("Jaylen Brown", "BOS", "out")), {**also(("Joel Embiid", "PHI", "out"))[0], "join": "or"}]))
+    page = fixture_text("watch_players_search.html")
+    watch.page("w", 200, page)  # Tatum O
+    assert by_id("w")["state"] == "watching"
+    watch.page("w+2", 200, page.replace("Jayson Tatum", "Joel Embiid"))  # Embiid O
+    assert by_id("w")["state"] == "triggered"
+
+
+def test_check_with_or_only_warns_about_a_branch_that_can_never_hold(watch_state: dict):
+    watch_state["20261125"].append(event("DEN", "LAC", et(22, 30)))
+    late = {**also(("Nikola Jokic", "DEN", "starts"))[0], "join": "or"}
+    res = watch.check(body(also=[late]))  # Jokic's lineup comes too late, but Tatum can still trigger it
+    assert res["errors"] == []
+    assert any(w.startswith("DEN's lineup is confirmed") and "the other \"or\" conditions still can" in w
+               for w in res["warnings"])
+    res = watch.check(body(trigger="starts", trigger_name="Nikola Jokic", trigger_team="DEN",
+                           also=[{**also(("Jamal Murray", "DEN", "starts"))[0], "join": "or"}]))
+    assert len(res["errors"]) == 2  # both branches too late: it can't work
+
+
+def test_check_and_listing_explain_the_scenarios():
+    res = watch.check(body(also=[{**also(("Jaylen Brown", "BOS", "out"))[0], "join": "or"}]))
+    text = "\n".join(res["scenarios"])
+    assert "If Jayson Tatum is ruled out → it moves Jalen Brunson into PG." in text
+    assert "If Jaylen Brown is ruled out → it moves Jalen Brunson into PG." in text
+    assert "Any one of those is enough" in text and "until 19:00 ET" in text
+    watch.add(body(bench_id="7000", bench_name="Luka Doncic", bench_team="LAL"))
+    [w] = watch.listing()
+    assert any("Luka Doncic goes to the bench" in x for x in w["scenarios"])
+    assert any(x.startswith("If nothing holds by 19:00 ET, it ends") for x in w["scenarios"])
 
 
 def il_check(hart: str, with_il: bool = True) -> dict:
@@ -1116,3 +1170,71 @@ def test_il_players_come_from_the_league_roster_before_any_lineup_read():
         {"player_id": "1", "name": "In IL", "selected_position": "IL", "status": "O"},
         {"player_id": "2", "name": "Starter", "selected_position": "PG", "status": ""}]}}})
     assert watch._il_players(LEAGUE) == [{"player_id": "1", "name": "In IL", "slot": "IL", "status": "O"}]
+
+
+# --- permanent watchers (Set lineups): remade every day his team plays ------------------------------
+
+def perm(**kw) -> dict:
+    """Brunson (NYK) into any open spot when his teammate Josh Hart is out."""
+    return {"player_id": "6044", "player_name": "Jalen Brunson", "nba_team": "NYK", "slot": "ANY",
+            "conditions": [{"trigger_name": "Josh Hart", "trigger_team": "NYK", "trigger": "out"}], "every_min": 2, **kw}
+
+
+def lineup(**kw) -> list[dict]:
+    return [{"player_id": "6044", "name": "Jalen Brunson", "nba_team": "NYK", "status": "", "playing": True,
+             "locked": False, **kw}]
+
+
+@pytest.fixture
+def teams(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """watch.player_teams() as the box scores / Yahoo rosters would give it (editable per test)."""
+    known = {"Josh Hart": "NYK", "Jayson Tatum": "BOS"}
+    monkeypatch.setattr(watch, "player_teams", lambda: known)
+    return known
+
+
+def test_permanent_watcher_refuses_a_condition_on_another_teams_player(teams: dict[str, str]):
+    """Tatum's Celtics don't play every day the Knicks do: on such a day the watcher couldn't be checked."""
+    tatum = {"trigger_name": "Jayson Tatum", "trigger_team": "BOS", "trigger": "out"}
+    for conds in ([tatum], [perm()["conditions"][0], tatum]):
+        with pytest.raises(ValueError, match="Jayson Tatum plays for BOS.*can't be permanent"):
+            watch.add_permanent(LEAGUE, perm(conditions=conds))
+    # His team as the stats know it wins over the one picked (he can't be passed off as a Knick).
+    with pytest.raises(ValueError, match="can't be permanent"):
+        watch.add_permanent(LEAGUE, perm(conditions=[{**tatum, "trigger_team": "NYK"}]))
+    assert watch.permanent() == [] and not watch.PERM_PATH.exists()
+
+
+def test_permanent_watcher_refuses_a_given_spot(teams: dict[str, str]):
+    with pytest.raises(ValueError, match="any open spot or to the bench"):
+        watch.add_permanent(LEAGUE, perm(slot="PG"))
+
+
+def test_permanent_watcher_is_made_each_day_he_plays_and_removed_with_it(teams: dict[str, str]):
+    [t] = watch.add_permanent(LEAGUE, perm())
+    assert watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup(playing=False)) == []
+    assert watch.watchers() == []  # no game: nothing to watch
+    assert watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup()) == []
+    [w] = watch.watchers()
+    assert (w["permanent"], w["slot"], w["trigger_name"], w["state"]) == (t["id"], "ANY", "Josh Hart", "watching")
+    watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup())
+    assert len(watch.watchers()) == 1  # once a day
+    watch.remove_permanent(LEAGUE, "6044")
+    assert watch.permanent() == [] and watch.watchers() == []
+
+
+def test_permanent_watcher_skips_a_day_after_a_teammate_is_traded(teams: dict[str, str]):
+    watch.add_permanent(LEAGUE, perm())
+    teams["Josh Hart"] = "BOS"
+    problems = watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup())
+    assert problems == ["Jalen Brunson: permanent watcher not set today, Josh Hart isn't on his team (NYK) any more"]
+    assert watch.watchers() == []
+
+
+def test_a_permanent_watchers_scenarios_say_each_day_acts_until_that_days_game(teams: dict[str, str]):
+    watch.add_permanent(LEAGUE, perm())
+    watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup())
+    [w] = watch.listing()
+    assert w["scenarios"][0].endswith("Each day's acts until that day's NYK game starts (2026-11-25's, the one below: "
+                                      "19:00 ET). The times below are for that day.")
+    assert "If Josh Hart is ruled out → it moves Jalen Brunson into any open spot." in w["scenarios"]

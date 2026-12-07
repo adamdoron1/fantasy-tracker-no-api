@@ -530,6 +530,67 @@ def team_prices(league_id: str, team: str) -> dict:
     return {"team": team, "mine": mine, "punts": punts, "players": players}
 
 
+# Standings category -> pricing column, and Team z's label -> pricing column.
+_STANDINGS_TO_PUNT = {"FG%": "fg%", "FT%": "ft%", "3PTM": "3/g", "PTS": "p/g", "REB": "r/g", "AST": "a/g", "ST": "s/g",
+                      "BLK": "b/g", "TO": "to/g"}
+
+
+def punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6) -> dict:
+    """Trade page's punt fit: every team's punts and the players who don't fit them.
+
+    A team punts a category when it is last per game in the standings, ahead of the next team by at least gap_sd
+    standard deviations of the other teams' values (fewest is last; for TO the most), or when its roster's plain mean
+    z there (Team z) is low_z or less. Each player is then priced under his team's punts (Actual $ with those
+    categories left out): one whose punt $ isn't above his Actual $ doesn't fit."""
+    data = _load_league(league_id)
+    if data is None:
+        raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
+    nteams = len(data.get("teams", {})) or 12
+    found: dict[str, dict[str, dict]] = {}  # team -> pricing column -> punt
+    try:
+        st = standings(league_id, per_game=True)
+    except ValueError:  # no GP column: no per-game standings
+        st = {"teams": [], "categories": []}
+    for cat in st["categories"]:
+        vals = {t["Team"]: t[cat] for t in st["teams"] if t[cat] is not None}
+        if len(vals) < 3:
+            continue
+        (last, worst), (_, nxt) = sorted(vals.items(), key=lambda kv: kv[1], reverse=(cat == "TO"))[:2]
+        sd = float(np.std([v for t, v in vals.items() if t != last]))
+        gap = abs(nxt - worst) / sd if sd else 0.0
+        if gap >= gap_sd:
+            col = _STANDINGS_TO_PUNT[cat]
+            found.setdefault(last, {})[col] = {"cat": col, "label": _CAT_LABEL[col],
+                                               "last": {"value": worst, "next": nxt, "gap_sd": round(gap, 2)}}
+    tz = team_z(league_id, [])
+    for t in tz["teams"]:
+        for label, col in Z_CATS:
+            z = t["plain_z"].get(label)
+            if z is not None and z <= low_z:
+                found.setdefault(t["name"], {}).setdefault(col, {"cat": col, "label": _CAT_LABEL[col], "last": None})
+    mean_z = {t["name"]: {col: t["plain_z"].get(label) for label, col in Z_CATS} for t in tz["teams"]}
+    actual = cached_lineup_prices(nteams, [], actual=True)
+    out = []
+    for tid, team in data.get("teams", {}).items():
+        punts = list(found.get(team.get("name"), {}).values())
+        if not punts:
+            continue
+        for pt in punts:
+            pt["mean_z"] = mean_z.get(team["name"], {}).get(pt["cat"])
+        punt = cached_lineup_prices(nteams, [pt["cat"] for pt in punts], actual=True)
+        players = []
+        for p in team.get("roster", []):
+            key = _normalize_name(p["name"])
+            if key not in actual or key not in punt:
+                continue
+            gain = round(punt[key] - actual[key], 1)
+            players.append({"name": p["name"], "actual": actual[key], "punt": punt[key], "gain": gain, "fits": gain > 0})
+        players.sort(key=lambda r: r["gain"])
+        out.append({"team": team["name"], "mine": tid == data.get("my_team_id"), "punts": punts, "players": players})
+    out.sort(key=lambda t: (not t["mine"], t["team"].lower()))
+    return {"gap_sd": gap_sd, "low_z": low_z, "standings": bool(st["teams"]), "teams": out}
+
+
 def standings_history(league_id: str) -> dict:
     """Every saved daily standings snapshot, as numbers, for the Trends tab."""
     league = store.load_league(league_id) or {}
@@ -1382,16 +1443,21 @@ def balance_plans(date: str | None) -> dict:
             bench_if_not = [p["player_id"] for p in players if p["ris"] and p["playing"] and not p["locked"]]
             wanted = _ris_watchers(lg, team_id, date, players, reserved, bench_if_not)
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
+            entry["warnings"] += watch.sync_permanent(lg["league_id"], team_id, date, players)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
-                                                    "trigger", "trigger_name", "also", "state", "auto")}
+                                                    "trigger", "trigger_name", "trigger_team", "also", "state", "auto",
+                                                    "permanent")}
                              for w in watch.for_lineup(lg["league_id"], date)]
+        entry["permanent"] = watch.permanent(lg["league_id"])
+        entry["empty"] = read["form"].get("empty", [])
         entry["players"] = []
         lineup_ease = _lineup_ease(players, lg["league_id"])
         for p in players:
             key = _normalize_name(names.to_stats_name(p["name"]))
             entry["players"].append(
-                {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr", "ris")}
-                | {"z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
+                {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr", "ris",
+                                   "nba_team")}
+                | {"options": p.get("options") or [], "z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
                    "price": price.get(key), "punt_price": punt_price.get(key) if punts else None,
                    "ease": lineup_ease.get(p["player_id"])})
         if h2h:

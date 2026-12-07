@@ -89,6 +89,7 @@ class WatchCondition(BaseModel):
     trigger_name: str
     trigger_team: str
     trigger: str = "out"
+    join: str = "and"  # with the condition before it: "and" (binds tighter) or "or"
 
 
 class WatcherBody(BaseModel):
@@ -108,8 +109,9 @@ class WatcherBody(BaseModel):
     trigger_name: str  # the player whose status is watched (any NBA player)
     trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
     trigger: str = "out"  # out | out_or_gtd (Yahoo status) | starts | not_starting (verified lineup)
-    also: list[WatchCondition] = []  # more conditions: it acts only once all of them hold
+    also: list[WatchCondition] = []  # more conditions, each joined to the one before by "and" / "or"
     every_min: float = 2
+    permanent: str = ""  # made from a permanent watcher (Set lineups): its id; "new" = one being set up (for the ⓘ)
 
 
 class WatchPage(BaseModel):
@@ -128,7 +130,7 @@ class WatchTest(BaseModel):
 
 @app.get("/api/watchers")
 def get_watchers():
-    return watch.watchers()
+    return watch.listing()
 
 
 @app.post("/api/watchers/check")
@@ -141,6 +143,31 @@ def check_watcher(body: WatcherBody):
 def add_watcher(body: WatcherBody):
     w = body.model_dump()
     return watch.add(w, w.pop("place"))
+
+
+class PermanentWatcherBody(BaseModel):
+    player_id: str
+    player_name: str
+    nba_team: str
+    slot: str  # ANY or BN
+    conditions: list[WatchCondition]
+    every_min: float = 2
+
+
+@app.get("/api/league/{league_id}/permanent-watchers")
+def get_permanent_watchers(league_id: str):
+    return watch.permanent(league_id)
+
+
+@app.post("/api/league/{league_id}/permanent-watchers")
+def add_permanent_watcher(league_id: str, body: PermanentWatcherBody):
+    """A watcher made again every day the player's team plays (Set lineups); its conditions must be about his teammates."""
+    return watch.add_permanent(league_id, body.model_dump())
+
+
+@app.post("/api/league/{league_id}/permanent-watchers/{player_id}/remove")
+def remove_permanent_watcher(league_id: str, player_id: str):
+    return watch.remove_permanent(league_id, player_id)
 
 
 class ReorderBody(BaseModel):
@@ -368,6 +395,12 @@ class TradeIdeasBody(BaseModel):
 def post_trade_ideas(league_id: str, body: TradeIdeasBody):
     return services.trade_ideas(league_id, body.team, body.max_price_gap, min(max(body.max_players, 1), 2),
                                 body.min_player_price, rosters=body.rosters, weight=body.projection_weight_games)
+
+
+@app.get("/api/league/{league_id}/punt-fit")
+def get_punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6):
+    """Trade page: each team's punts (last per game by a clear gap, or a very low mean z) and players who don't fit them."""
+    return services.punt_fit(league_id, gap_sd, low_z)
 
 
 @app.post("/api/league/{league_id}/trade")

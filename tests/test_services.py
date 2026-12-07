@@ -507,6 +507,38 @@ def test_lineup_ease_ranks_the_opponent_overall_and_for_his_positions(monkeypatc
     monkeypatch.setattr(services, "ease", lambda *a, **k: pytest.fail("ranks should come from the cache"))
     assert services._lineup_ease(players, "L1") == out
 
+
+# --- punt fit -------------------------------------------------------------------------------
+
+def test_punt_fit_finds_low_mean_z_punts_and_players_who_dont_gain(pool: None):
+    save_league("L1", {"1": [pname(i) for i in range(0, 26, 2)], "2": [pname(i) for i in range(1, 26, 2)]})
+    plain = {t["name"]: t["plain_z"] for t in services.team_z("L1", [])["teams"]}
+    label, z = min(plain["Team L1-1"].items(), key=lambda kv: kv[1])
+    col = dict(services.Z_CATS)[label]
+    out = services.punt_fit("L1", low_z=z)
+    assert out["standings"] is False  # the saved league has no standings: only the mean z rule
+    (team,) = [t for t in out["teams"] if t["team"] == "Team L1-1"]
+    assert team["mine"] and out["teams"][0] is team  # my team first
+    assert [(p["cat"], p["last"], p["mean_z"]) for p in team["punts"]] == [(col, None, z)]
+    actual = services.cached_lineup_prices(2, [], actual=True)  # priced for the league's size
+    punt = services.cached_lineup_prices(2, [col], actual=True)
+    for p in team["players"]:
+        assert p["gain"] == round(punt[key(int(p["name"][-3:]))] - actual[key(int(p["name"][-3:]))], 1)
+        assert p["fits"] == (p["gain"] > 0)
+    assert [p["gain"] for p in team["players"]] == sorted(p["gain"] for p in team["players"])
+
+
+def test_punt_fit_counts_a_team_last_per_game_by_a_clear_gap(pool: None, monkeypatch: pytest.MonkeyPatch):
+    save_league("L1", {str(i): [pname(i)] for i in range(1, 6)})
+    teams = [{"Team": f"Team L1-{i}", "PTS": 20.0 + i, "TO": 2.0} for i in range(1, 6)]
+    teams[0]["PTS"] = 10.0  # far behind: 11 vs next 22 with the others 22-25
+    teams[1]["TO"] = 2.1  # most turnovers but hardly apart
+    monkeypatch.setattr(services, "standings", lambda *a, **k: {"teams": teams, "categories": ["PTS", "TO"]})
+    out = services.punt_fit("L1", low_z=-99)
+    assert [(t["team"], [p["cat"] for p in t["punts"]]) for t in out["teams"]] == [("Team L1-1", ["p/g"])]
+    assert out["teams"][0]["punts"][0]["last"] == {"value": 10.0, "next": 22.0, "gap_sd": round(12 / np.std([22, 23, 24, 25]), 2)}
+    assert services.punt_fit("L1", gap_sd=20, low_z=-99)["teams"] == []
+
 # --- roster-if-starting watchers ------------------------------------------------------------
 
 def test_ris_watchers_move_in_reserved_and_bench_if_not_starting():

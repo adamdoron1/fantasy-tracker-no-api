@@ -39,6 +39,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   "Show only players with" rows (client-side, `ftna.pricingCatFilters`): any category's stat or z, a/to, Actual $/Blend $,
   Mean z, games, minutes ≥ / ≤ a value, all must hold; they only hide rows (prices still use everyone). The a/to column
   (assists per turnover, 0 with no turnovers) is display/filter only, never priced.
+- Trade page "Punt fit" (`services.punt_fit`, `/api/league/{id}/punt-fit?gap_sd=&low_z=`): a team punts a category when it's
+  last per game in the standings by >= gap_sd std of the other teams (TO: most), or its roster's plain mean z there (Team z) is
+  <= low_z (H2H / no GP: only this rule). Players priced under the team's punts (`cached_lineup_prices(actual=True)`): no gain = doesn't fit.
 - Set lineups shows each player's Actual $ (`lineup_prices(actual=True)`; Standings' Roster $ still uses Blend $) next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
   planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
@@ -47,6 +50,12 @@ extension (the Yahoo API is closed). See README.md for the flow.
   him if the verified lineup doesn't have him (also after he was moved in; then he stays on BN that day).
   Without a game he stays on BN like do-not-roster.
   The table shows each watched player in red where he stays and in green where the watcher would put him.
+- Set lineups "Custom watcher" column: "one-time" opens the Watchers tab's box (`frontend/src/watchform.js`, shared with
+  `views/watchers.js`) with that player in "move", for the plan's day; unticking removes his non-auto watchers that day.
+  "permanent" (`watch.add_permanent`, `data/permanent_watchers.json`, one per player per league, `/api/league/{id}/permanent-watchers`)
+  is remade every day his team plays by `watch.sync_permanent` in `balance_plans` (watcher field `permanent` = template id, once
+  a day, kept whatever happens to it). Refused unless every condition is about a player of his own NBA team (`watch.player_teams()`
+  wins over the team picked) and the spot is ANY or BN; a day where a condition's player has since left his team is skipped with a warning.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every
@@ -64,6 +73,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   back to watching and tries again once its conditions hold at a later check, until its deadline) over the unlocked active spots: players with a game keep an active spot (may
   move), players without one may be benched, fewest changes win; other pending ANY watchers' players (`reserve`, by
   priority) get room kept where possible. ANY watchers never clash over a spot.
+  "Or": each extra condition has `join` ("and" / "or", default "and"); "and" binds tighter (`watch.groups`: the conditions split at
+  each "or"); it triggers once one group holds in full. In `check`, a lineup condition that can never hold in time is an error only
+  if every group has one (else a warning). ⓘ: `watch._scenarios` explains each case in words; `/api/watchers` (`watch.listing`)
+  and `check` return them as `scenarios` (forms: `watchform.explainButton`).
   Archive: a watcher that ends (`watch.FINAL`: done/failed/skipped/expired; `_finish` stamps `ended`) shows in the tab's
   Archive table and `_tick` removes it `ARCHIVE_H` (24) hours later (`_purge_archive`; ended ones without a stamp get one then).
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend

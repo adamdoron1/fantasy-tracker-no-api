@@ -4,6 +4,7 @@ import { get, post } from "../api.js";
 import { detectExtension, startRefresh } from "../extension.js";
 import { h, load, message } from "../dom.js";
 import { table } from "../table.js";
+import { conditionEditor, conditionsText, explainButton, playerTeams, submitWatcher } from "../watchform.js";
 
 // Kept across re-renders, which happen whenever a Yahoo run finishes.
 let chosenDate = null;
@@ -18,9 +19,9 @@ function savedLeague() {
   }
 }
 
+// The NBA day: New York's date (after midnight in Israel it's still the evening's games there).
 function today() {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 }
 
 const pct = (v) => `${(100 * v).toFixed(1)}%`;
@@ -135,8 +136,8 @@ function planRows(l) {
     if (!p) continue;
     if (w.slot === "BN" && p.planned === "BN") continue; // a bench-if-not-starting watcher for a player already on BN
     const any = w.slot === "ANY"; // "any open spot": shown after the last active spot
-    const when = [w, ...(w.also || [])].map((c) => (c.trigger_name === w.player_name ? WHEN[c.trigger] || c.trigger
-      : `${c.trigger_name} ${WHEN[c.trigger] || c.trigger}`)).join(" and ");
+    const when = conditionsText([w, ...(w.also || [])], (c) => (c.trigger_name === w.player_name ? WHEN[c.trigger] || c.trigger
+      : `${c.trigger_name} ${WHEN[c.trigger] || c.trigger}`));
     p.watched = p.watched ? `${p.watched} / ${when}` : when;
     const ghost = { ...p, ghost: true, when, planned: any ? "any open spot" : w.slot, watched: null, benchedIf: null };
     const spot = any ? "Util" : w.slot;
@@ -149,7 +150,152 @@ function planRows(l) {
   return rows;
 }
 
+const ACTIVE_SLOTS = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util"];
+const conditionText = (cs) => conditionsText(cs, (c) => `${c.trigger_name} (${c.trigger_team}) ${WHEN[c.trigger] || c.trigger}`);
+const targetText = (slot) => (slot === "ANY" ? "any open spot" : slot === "BN" ? "the bench" : slot);
+
+// The watcher box of the Watchers tab, for one player of this lineup: "one-time" (this day) or "permanent"
+// (made again every day his team plays; its conditions must be about his teammates, the backend checks).
+async function watcherForm(l, p, kind, close, saved) {
+  const players = await playerTeams();
+  const permanent = kind === "permanent";
+  const out = h("div");
+  const movable = l.players.filter((x) => !x.locked);
+  const who = h("select", {}, movable.map((x) => h("option", { value: x.player_id, selected: x.player_id === p.player_id }, `${x.name} (${x.slot})`)));
+  // Every starting spot as last read: who holds it now (he goes to the bench), or empty.
+  const spots = [...l.players.filter((x) => ACTIVE_SLOTS.includes(x.slot)).map((x) => ({ slot: x.slot, holder: x })),
+    ...(l.empty || []).filter((e) => ACTIVE_SLOTS.includes(e)).map((e) => ({ slot: e, holder: null }))]
+    .sort((a, b) => ACTIVE_SLOTS.indexOf(a.slot) - ACTIVE_SLOTS.indexOf(b.slot));
+  const spot = h("select");
+  const fillSpots = () => {
+    const me = movable.find((x) => x.player_id === who.value);
+    const mine = permanent ? [] : spots.filter((sp) => me?.options.includes(sp.slot) && sp.holder?.player_id !== me.player_id);
+    spot.replaceChildren(
+      ...(me && (permanent || !ACTIVE_SLOTS.includes(me.slot)) ? [h("option", { value: "ANY" }, "any open spot (benches only players without a game)")] : []),
+      ...mine.map((sp) => h("option", { value: spots.indexOf(sp) },
+        sp.holder ? `${sp.slot} · ${sp.holder.name} → bench${sp.holder.locked ? " (locked!)" : ""}` : `${sp.slot} · empty`)),
+      ...(me && (permanent || me.slot !== "BN") ? [h("option", { value: "BN" }, "the bench (BN)")] : []));
+    if (!spot.options.length) spot.append(h("option", { value: "" }, "no starting spot he can play"));
+  };
+  who.onchange = fillSpots;
+  fillSpots();
+  const every = h("input", { type: "number", min: 1, step: 1, value: 2, class: "narrow" });
+  const conds = conditionEditor({ leagueId: l.league_id, players, alive: () => out.isConnected, listId: `watch-names-${l.league_id}`,
+    first: permanent ? { trigger_team: p.nba_team } : null });
+
+  // The watcher as it would be added for this day (a permanent one: today's), or null with why in `out`.
+  function body() {
+    const me = movable.find((x) => x.player_id === who.value);
+    const values = conds.values();
+    if (!values) return out.replaceChildren(message("Name the player of every condition.", "error")) && null;
+    if (!spot.value) return out.replaceChildren(message("Pick the spot to put him in.", "error")) && null;
+    const sp = spot.value === "ANY" || spot.value === "BN" ? { slot: spot.value, holder: null } : spots[Number(spot.value)];
+    const [first, ...more] = values;
+    return {
+      league_id: l.league_id, team_id: l.team_id, date: l.date, player_id: me.player_id, player_name: me.name,
+      nba_team: me.nba_team, player_status: me.status || "", slot: sp.slot,
+      bench_id: sp.holder?.player_id || "", bench_name: sp.holder?.name || "", bench_team: sp.holder?.nba_team || "",
+      bench_locked: Boolean(sp.holder?.locked), ...first, also: more, every_min: Math.max(1, Number(every.value) || 2),
+      ...(permanent ? { permanent: "new" } : {}),
+    };
+  }
+  const explainBox = h("div");
+
+  async function add() {
+    const b = body();
+    if (!b) return;
+    const me = movable.find((x) => x.player_id === who.value);
+    const values = conds.values();
+    const every_min = b.every_min;
+    if (permanent) {
+      try {
+        await post(`/api/league/${l.league_id}/permanent-watchers`, { player_id: me.player_id, player_name: me.name,
+          nba_team: me.nba_team, slot: spot.value, conditions: values, every_min });
+      } catch (e) {
+        return out.replaceChildren(message(`Can't make it permanent: ${e.message}`, "error"));
+      }
+      return saved(`Permanent watcher saved for ${me.name}: when ${conditionText(values)}, to ${targetText(spot.value)}, `
+        + "every day his team plays (until you untick it).");
+    }
+    submitWatcher(b, out, (ok) => {
+      if (ok) saved([...out.childNodes].map((n) => n.textContent).join(" "));
+    });
+  }
+
+  return h("div", { class: "card emphasis" },
+    h("h3", {}, permanent ? `Permanent watcher · ${l.name}` : `One-time watcher · ${l.name} · ${l.date}`),
+    permanent ? h("p", { class: "muted small" }, `Made again every day ${p.nba_team} plays, until you untick it. Every condition `
+      + `has to be about a ${p.nba_team} player (they play exactly when he does), and it can only move him into any open spot `
+      + "or to the bench, since who holds a given spot changes from day to day.") : null,
+    conds.el,
+    h("div", { class: "controls" }, "move ", who, " into ", spot),
+    h("div", { class: "controls" }, h("label", { class: "inline" }, "checking every ", every, " minutes")),
+    h("div", { class: "controls" }, h("button", { onclick: add }, permanent ? "Save permanent watcher" : "Add watcher"),
+      h("button", { class: "secondary", onclick: close }, "Cancel"), explainButton(body, explainBox)),
+    explainBox,
+    out);
+}
+
 function leagueCard(l, redraw) {
+  // The custom watcher box, opened by ticking one of a player's watcher boxes.
+  const formBox = h("div");
+  let openBox = null;
+  function closeForm() {
+    if (openBox) openBox.checked = false;
+    openBox = null;
+    formBox.replaceChildren();
+  }
+  async function openForm(p, kind, box) {
+    closeForm();
+    openBox = box;
+    formBox.replaceChildren(await watcherForm(l, p, kind, closeForm, (text) => {
+      openBox = null;
+      notes[l.league_id] = { text, kind: "ok-text" };
+      redraw();
+    }));
+    formBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  const once = (p) => (l.watchers || []).filter((w) => w.player_id === p.player_id && !w.auto && !w.permanent);
+  const perm = (p) => (l.permanent || []).find((t) => t.player_id === p.player_id);
+  async function untick(p, kind, box) {
+    try {
+      if (kind === "permanent") {
+        await post(`/api/league/${l.league_id}/permanent-watchers/${p.player_id}/remove`);
+        notes[l.league_id] = { text: `Permanent watcher for ${p.name} removed.`, kind: "ok-text" };
+      } else {
+        const ws = once(p);
+        if (!confirm(`Remove ${p.name}'s watcher${ws.length > 1 ? "s" : ""} for ${l.date}?\n\n`
+          + ws.map((w) => `When ${conditionText([w, ...(w.also || [])])} → ${targetText(w.slot)}`).join("\n"))) {
+          box.checked = true;
+          return;
+        }
+        for (const w of ws) await post(`/api/watchers/${w.id}/remove`);
+        notes[l.league_id] = { text: `${p.name}'s watcher for ${l.date} removed.`, kind: "ok-text" };
+      }
+    } catch (e) {
+      box.checked = true;
+      notes[l.league_id] = { text: `Couldn't remove the watcher: ${e.message}`, kind: "error" };
+    }
+    redraw();
+  }
+  function customCell(p) {
+    if (p.ghost) return "";
+    const ws = once(p);
+    const t = perm(p);
+    // Why there can't be a one-time watcher now (the box shows, disabled, with this as its tooltip).
+    const noOnce = ws.length ? "" : l.date < today() ? `${l.date} is over (New York time)` : p.locked ? "His game has started"
+      : !p.playing ? `No game on ${l.date}` : "";
+    const box = (kind, checked, title, label, disabled = false) => {
+      const el = h("input", { type: "checkbox", checked, disabled, onchange: (e) => (e.target.checked ? openForm(p, kind, e.target) : untick(p, kind, e.target)) });
+      return h("label", { class: `nowrap${disabled ? " muted" : ""}`, title }, el, ` ${label}`);
+    };
+    return h("span", { class: "nowrap" },
+      box("once", ws.length > 0, ws.length ? ws.map((w) => `When ${conditionText([w, ...(w.also || [])])} → ${targetText(w.slot)}`).join("\n")
+        + "\nUntick to remove" : noOnce || `A watcher for ${l.date} only`, "one-time", Boolean(noOnce)),
+      " ",
+      box("permanent", Boolean(t), t ? `Every day ${t.nba_team} plays: when ${conditionText(t.conditions)} → ${targetText(t.slot)}\nUntick to stop it`
+        : "A watcher made again every day his team plays (conditions on his teammates only)", "permanent"));
+  }
   // Saves at once and re-plans from the last read; Yahoo isn't contacted.
   async function setDoNotRoster(p, on, box) {
     try {
@@ -258,6 +404,8 @@ function leagueCard(l, redraw) {
           title: "Keep him on BN unless he's in a verified starting lineup (BasketballMonster); then a watcher puts him in. Saved for every day.",
           onchange: (e) => setRosterIfStarting(p, e.target.checked, e.target) })),
       },
+      { key: "custom", label: "Custom watcher", render: customCell,
+        title: "Tick to open a watcher box for him: one-time (this day) or permanent (every day his team plays, until unticked)" },
       { key: "name", label: "Player", player: true,
         render: (p) => (p.ghost ? `${p.name} (if ${p.when})` : p.dnr ? `${p.name} (do not roster)`
           : p.watched ? `${p.name} (unless ${p.watched})` : p.name) },
@@ -278,5 +426,6 @@ function leagueCard(l, redraw) {
       price: teamValue(l.players, "price"),
       ...(punting ? { punt_price: teamValue(l.players, "punt_price") } : {}),
     } : null }) : null,
+    formBox,
   );
 }

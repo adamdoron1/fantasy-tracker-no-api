@@ -3,6 +3,7 @@ import { get, post } from "../api.js";
 import { detectExtension, startRefresh } from "../extension.js";
 import { h, load, message } from "../dom.js";
 import { table } from "../table.js";
+import { conditionEditor, conditionsText, explainButton, playerTeams, scenarioList, submitWatcher as submit } from "../watchform.js";
 
 const STATES = {
   watching: "Watching",
@@ -13,18 +14,12 @@ const STATES = {
   skipped: "Skipped (a higher-priority watcher won)",
   expired: "Ended: game started",
 };
-const TRIGGERS = [
-  ["out", "Out on Yahoo (O, INJ, SUSP, NA)"],
-  ["out_or_gtd", "Out or questionable on Yahoo (Q, D, GTD, DTD)"],
-  ["not_starting", "not in the verified starting lineup (BasketballMonster)"],
-  ["starts", "in the verified starting lineup (BasketballMonster)"],
-];
 const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_starting: "isn't starting (verified)", starts: "is starting (verified)" };
-const MAX_CONDITIONS = 5;
 const FINAL = new Set(["done", "failed", "skipped", "expired"]); // ended: in the archive, removed 24 h later
 const ARCHIVE_H = 24;
-// A watcher's conditions: its own trigger fields, then "also" (all must hold).
+// A watcher's conditions: its own trigger fields, then "also" (each joined by "and" / "or").
 const conditionsOf = (w) => [w, ...(w.also || [])];
+let infoId = null; // the watcher whose ⓘ is open, kept across the 15 s redraws
 const whenText = (c) => `${c.trigger_name} (${c.trigger_team || "?"}) ${WHEN[c.trigger] || c.trigger}`;
 
 const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
@@ -36,14 +31,11 @@ export async function render(el, { leagueId, league }) {
   const loaded = await load(el, () => Promise.all([
     get(`/api/league/${leagueId}/lineup`),
     get("/api/watchers"),
-    get("/api/watch/player-teams").catch(() => ({})),
+    playerTeams(),
     get("/api/leagues").catch(() => []),
   ]));
   if (!loaded) return;
-  const [lineup, list, playerTeams, leagues] = loaded;
-  const names = Object.keys(playerTeams);
-  const teamOf = Object.fromEntries(names.map((n) => [n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(), playerTeams[n]]));
-  const NBA_TEAMS = [...new Set(Object.values(playerTeams))].sort();
+  const [lineup, list, players, leagues] = loaded;
   const leagueName = Object.fromEntries(leagues.map((l) => [l.id, l.name]));
   const status = h("div");
   const listBox = h("div");
@@ -104,41 +96,7 @@ export async function render(el, { leagueId, league }) {
     };
   }
 
-  // Checked first: problems that make it impossible block it, warnings are shown, and if it clashes
-  // with other watchers of this lineup you choose which one wins. Messages go to `out`.
-  async function submitWatcher(body, out) {
-    const save = async (place) => {
-      try {
-        const res = await post("/api/watchers", { ...body, place });
-        out.replaceChildren(message("Watcher added.", "ok"), ...res.warnings.map((w) => message(`Note: ${w}.`, "warn")));
-      } catch (e) {
-        out.replaceChildren(message(e.message, "error"));
-      }
-      drawList();
-    };
-    let c;
-    try {
-      c = await post("/api/watchers/check", body);
-    } catch (e) {
-      out.replaceChildren(message(e.message, "error"));
-      return drawList();
-    }
-    if (c.errors.length) {
-      out.replaceChildren(message("Can't add this watcher:", "error"), h("ul", {}, c.errors.map((e) => h("li", { class: "error" }, e))));
-      return drawList();
-    }
-    if (!c.conflicts.length) return save(null);
-    out.replaceChildren(h("div", { class: "card" },
-      h("p", { class: "warn" }, "This watcher clashes with other watchers of this lineup; if both conditions happen, only one can be done:"),
-      h("ul", {}, c.conflicts.map((x) => h("li", {}, x.text))),
-      c.warnings.length ? h("ul", {}, c.warnings.map((w) => h("li", { class: "warn" }, w))) : null,
-      h("div", { class: "controls" },
-        h("button", { onclick: () => save("first") }, "Add it: this one wins"),
-        h("button", { class: "secondary", onclick: () => save("last") }, "Add it: the others win"),
-        h("button", { class: "secondary", onclick: () => { out.replaceChildren(); drawList(); } }, "Cancel")),
-      h("p", { class: "muted small" }, "Whichever wins also replaces the other's player if the other happened first. "
-        + "You can change the order later with the arrows in the list.")));
-  }
+  const submitWatcher = (body, out) => submit(body, out, () => drawList());
 
   let form;
   if (!lineup.players) {
@@ -161,74 +119,31 @@ export async function render(el, { leagueId, league }) {
     const date = h("input", { type: "date", value: todayET() });
     const every = h("input", { type: "number", min: 1, step: 1, value: 2, class: "narrow" });
 
-    // Looks the condition's player up once (Yahoo or BasketballMonster, by its kind), without a watcher.
-    async function testLookup(c) {
-      const name = c.name.value.trim();
-      if (!name) return (c.out.textContent = "Name the player first.");
-      if (!c.team.value) return (c.out.textContent = "Pick his NBA team.");
-      c.out.textContent = ["starts", "not_starting"].includes(c.kind.value)
-        ? "Reading BasketballMonster's lineups…" : "Asking the extension to look him up on Yahoo (up to 30 s)…";
-      let id;
-      try {
-        ({ id } = await post("/api/watch/test", { league_id: leagueId, name, nba_team: c.team.value, trigger: c.kind.value }));
-      } catch (e) {
-        return (c.out.textContent = e.message);
-      }
-      const poll = async () => {
-        const r = await get(`/api/watch/test/${id}`).catch(() => null);
-        if (r?.result) c.out.textContent = r.result;
-        else if (el.isConnected) setTimeout(poll, 3000);
-      };
-      poll();
-    }
+    const conds = conditionEditor({ leagueId, players, alive: () => el.isConnected });
 
-    // The conditions: "When X is ..." and any number of "and Y is ..." rows (all must hold).
-    const conds = [];
-    const condBox = h("div");
-    const moreButton = h("button", { class: "secondary tiny", title: "The watcher acts only once every condition holds",
-      onclick: () => addCondition() }, "+ and…");
-    function addCondition() {
-      const first = !conds.length;
-      const name = h("input", { list: "watch-names", placeholder: "Any NBA player", autocomplete: "off" });
-      const team = h("select", {}, h("option", { value: "" }, "his team…"), NBA_TEAMS.map((t) => h("option", { value: t }, t)));
-      // Fill in his team from the box scores / Yahoo rosters; it can be changed (e.g. right after a trade).
-      name.oninput = () => {
-        const t = teamOf[name.value.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()];
-        if (t) team.value = t;
-      };
-      const kind = h("select", {}, TRIGGERS.map(([v, l]) => h("option", { value: v }, l)));
-      const c = { name, team, kind, out: h("span", { class: "small" }) };
-      const remove = first ? null : h("button", { class: "secondary tiny", title: "Remove this condition", onclick: () => {
-        conds.splice(conds.indexOf(c), 1);
-        c.el.remove();
-        moreButton.disabled = false;
-      } }, "×");
-      c.el = h("div", { class: "controls" }, first ? "When " : "and ", name, " (", team, ") is ", kind,
-        h("button", { class: "secondary tiny", onclick: () => testLookup(c), title: "Look him up once, without a watcher" }, "Check now"),
-        remove, c.out);
-      conds.push(c);
-      condBox.append(c.el);
-      moreButton.disabled = conds.length >= MAX_CONDITIONS;
-    }
-    addCondition();
-
-    async function add() {
+    const explainBox = h("div");
+    // The watcher as it would be added, or null (with why in status).
+    function newBody() {
       const p = movable.find((x) => x.player_id === player.value);
       const sp = spotOf(spot.value);
-      if (conds.some((c) => !c.name.value.trim())) return status.replaceChildren(message("Name the player of every condition.", "error"));
-      if (spot.value === "" || !sp) return status.replaceChildren(message("Pick the spot to put him in.", "error"));
-      const [first, ...more] = conds.map((c) => ({ trigger_name: c.name.value.trim(), trigger_team: c.team.value, trigger: c.kind.value }));
-      submitWatcher(watcherBody(p, sp, { date: date.value, ...first, also: more, every_min: Math.max(1, Number(every.value) || 2) }), status);
+      const values = conds.values();
+      if (!values) return status.replaceChildren(message("Name the player of every condition.", "error")) && null;
+      if (spot.value === "" || !sp) return status.replaceChildren(message("Pick the spot to put him in.", "error")) && null;
+      const [first, ...more] = values;
+      return watcherBody(p, sp, { date: date.value, ...first, also: more, every_min: Math.max(1, Number(every.value) || 2) });
+    }
+    function add() {
+      const b = newBody();
+      if (b) submitWatcher(b, status);
     }
 
     form = h("div", { class: "card emphasis" },
       h("h3", {}, `New watcher · ${league?.name || ""}`),
-      h("datalist", { id: "watch-names" }, names.map((n) => h("option", { value: n }))),
-      condBox,
-      h("div", { class: "controls" }, moreButton, h("span", { class: "muted small" }, "add a condition: it acts only once all of them hold")),
+      conds.el,
       h("div", { class: "controls" }, "move ", player, " into ", spot),
       h("div", { class: "controls" }, "on ", date, h("label", { class: "inline" }, " checking every ", every, " minutes")),
-      h("div", { class: "controls" }, h("button", { onclick: add }, "Add watcher")),
+      h("div", { class: "controls" }, h("button", { onclick: add }, "Add watcher"), explainButton(newBody, explainBox)),
+      explainBox,
       h("p", { class: "muted small" }, `Players and slots as last read from Yahoo for ${lineup.date}`
         + ((lineup.empty || []).length ? `; empty spots then: ${lineup.empty.join(", ")}.` : "."),
         " Changed your lineup since? ", h("button", { class: "secondary tiny", onclick: readYahoo }, "Refresh from Yahoo")));
@@ -410,11 +325,15 @@ export async function render(el, { leagueId, league }) {
         `${w.priority} `,
         h("button", { class: "secondary tiny", title: "Higher priority", onclick: () => reorder(w, -1) }, "↑"),
         h("button", { class: "secondary tiny", title: "Lower priority", onclick: () => reorder(w, 1) }, "↓"))) },
-      { key: "trigger_name", label: "When", render: (w) => conditionsOf(w).map(whenText).join(" and ") },
+      { key: "trigger_name", label: "When", render: (w) => h("span", {}, conditionsText(conditionsOf(w), whenText), " ",
+        h("button", { class: "link", title: "What this watcher does in each case", onclick: () => {
+          infoId = infoId === w.id ? null : w.id;
+          drawList();
+        } }, "ⓘ")) },
       { key: "player_name", label: "Move", render: (w) => (w.slot === "BN" ? `${w.player_name} → bench`
         : w.slot === "ANY" ? `${w.player_name} → any open spot`
           : `${w.player_name} → ${w.slot}${w.bench_name ? ` (bench ${w.bench_name})` : " (empty spot)"}`)
-        + (w.auto === "ris" ? " · roster if starting" : "") },
+        + (w.auto === "ris" ? " · roster if starting" : "") + (w.permanent ? " · permanent" : "") },
       { key: "state", label: "State", render: (w) => h("span", { class: w.state === "failed" ? "error" : w.state === "done" ? "ok-text" : "" }, STATES[w.state] || w.state) },
       { key: "last_status", label: "Status", render: (w) => (w.also?.length
         ? h("span", {}, conditionsOf(w).map((c) => h("div", { class: c.met ? "ok-text" : "" },
@@ -426,12 +345,22 @@ export async function render(el, { leagueId, league }) {
       }, time(w.deadline || w.game_start)) },
       { key: "log", label: "Last event", render: (w) => h("span", { class: "small", title: (w.log || []).join("\n") }, (w.log || []).at(-1) || "") },
     ].filter((c) => !(archive && c.key === "deadline"));
-    listBox.replaceChildren(current.length ? table(current, columns(false)) : message(ended.length ? "No active watchers." : "No watchers yet."));
+    // The open ⓘ: under the table its watcher is in.
+    const info = rows.find((w) => w.id === infoId);
+    if (!info) infoId = null;
+    const infoCard = (list) => (info && list.includes(info) ? h("div", { class: "card" },
+      h("div", { class: "view-head" }, h("strong", {}, `${conditionsText(conditionsOf(info), whenText)} → `
+        + `${info.slot === "BN" ? "bench" : info.slot === "ANY" ? "any open spot" : info.slot} (${info.player_name})`),
+      h("button", { class: "secondary tiny", onclick: () => { infoId = null; drawList(); } }, "×")),
+      scenarioList(info.scenarios || [])) : null);
+    listBox.replaceChildren(current.length ? table(current, columns(false)) : message(ended.length ? "No active watchers." : "No watchers yet."),
+      ...[infoCard(current)].filter(Boolean));
     archiveBox.hidden = !ended.length;
     archiveTitle.textContent = `Archive (${ended.length})`;
     archiveBody.replaceChildren(...(ended.length ? [
       h("p", { class: "muted small" }, `Watchers that finished (done, failed, skipped or their game started), newest first. Each is removed ${ARCHIVE_H} hours after it ended.`),
       table(ended, columns(true)),
+      ...[infoCard(ended)].filter(Boolean),
     ] : []));
     if (el.isConnected) timer = setTimeout(drawList, 15000);
   }
