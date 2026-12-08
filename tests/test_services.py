@@ -473,6 +473,25 @@ def test_ease_is_each_pool_players_z_against_a_team_minus_his_season_mean_averag
         services.ease(None, venue="neutral")
 
 
+def test_ease_detail_breaks_a_team_down_into_its_players_and_their_games():
+    insert_rows(ease_rows(["AAA", "BBB", "CCC"], bump={"AAA": 6}))
+    out = services.ease(None, team="AAA")
+    row, d = next(t for t in out["teams"] if t["team"] == "AAA"), out["detail"]
+    assert row["team"] == d["team"] == "AAA" and len(d["players"]) == row["players"]
+    # The team's numbers are the plain mean of its players', each the mean of his games against it.
+    for col in row["v"]:
+        assert sum(p["v"][col] for p in d["players"]) / len(d["players"]) == pytest.approx(row["v"][col], abs=2e-3)
+    assert [p["value"] for p in d["players"]] == sorted((p["value"] for p in d["players"]), reverse=True)
+    p = d["players"][0]
+    (g,) = p["game_rows"]
+    assert g["date"] == DAYS[0] and g["v"] == p["v"] and g["stats"]["PTS"] == p["vs"]["PTS"]
+    c = services._game_scale(12)["cats"]["p/g"][0]
+    assert g["v"]["p/g"] == pytest.approx(c * (g["stats"]["PTS"] - p["usual"]["PTS"]), abs=2e-3)
+    assert services.ease(None)["detail"] is None
+    with pytest.raises(KeyError):
+        services.ease(None, team="ZZZ")
+
+
 def test_ease_position_comes_from_yahoo_rosters_then_the_projection_file(pool: None):
     save_league("L1", {"1": [pname(3)], "2": [pname(4)]})  # Yahoo: PG
     out = services.ease(None, position="G", pool_size=170)

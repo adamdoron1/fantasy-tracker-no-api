@@ -16,7 +16,8 @@ function show(value, fmt) {
   return String(value);
 }
 
-export function table(rows, columns, { highlight, onRow, rowClass, footer } = {}) {
+// expand(row): a node shown in a full-width row right under that row (e.g. a clicked row's details), or null.
+export function table(rows, columns, { highlight, onRow, rowClass, footer, expand } = {}) {
   const wrap = document.createElement("div");
   wrap.className = "table-wrap";
   let sortKey = null;
@@ -50,7 +51,8 @@ export function table(rows, columns, { highlight, onRow, rowClass, footer } = {}
     for (const row of sorted) {
       const tr = body.insertRow();
       if (highlight?.(row)) tr.className = "mine";
-      if (rowClass?.(row)) tr.classList.add(rowClass(row));
+      // rowClass may give several classes ("a b") or none ("").
+      if (rowClass) tr.classList.add(...String(rowClass(row) || "").split(/\s+/).filter(Boolean));
       if (onRow) {
         tr.classList.add("clickable");
         tr.onclick = () => onRow(row);
@@ -63,6 +65,13 @@ export function table(rows, columns, { highlight, onRow, rowClass, footer } = {}
         else td.textContent = value;
         td.className = col.cls || "";
         if (col.style) td.style.cssText = col.style(row);
+      }
+      const more = expand?.(row);
+      if (more) {
+        const td = body.insertRow().insertCell();
+        td.colSpan = columns.length;
+        td.className = "expanded";
+        td.appendChild(more);
       }
     }
     if (footer) {

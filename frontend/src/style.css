@@ -302,3 +302,11 @@ th.sep, td.sep { border-left: 2px solid var(--border); }
 tr.picked td { font-weight: 700; }
 tr.picked td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
 .ease-badge { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 12px; }
+
+/* Ease breakdown: a bar from the middle, green right (better than usual), red left. */
+.ease-bar { position: relative; display: inline-block; height: 12px; vertical-align: middle; background: var(--mine); border-radius: 2px; }
+.ease-bar-mid { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--muted); }
+.ease-bar-fill { position: absolute; top: 0; bottom: 0; background: rgb(40, 170, 90); border-radius: 2px; }
+.ease-bar-fill.neg { background: rgb(220, 70, 70); }
+td.expanded { padding: 4px 0 12px 24px; background: transparent; }
+td.expanded .card { margin: 0; }

@@ -133,6 +133,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   of the categories; % columns = their summed stat vs the team / summed season means - 1. The span and venue (opponent at home / away) pick the games vs each team (the
   season mean stays full season). Conditions {name, played}: games against that player's team (his stints, `_played_filter`) kept
   only when he did / didn't play. Opponents come from `stats_source.matchups()` (team/oponent of each box score row).
+  Clicking a team row opens its breakdown (`team` in the body → `detail`, `services._ease_detail`): each pool player who faced it
+  with a centred bar (his mean z vs his usual there, Value or one category: `ftna.easeDetailStat`; the team's number is their
+  plain mean), and clicking a player opens his games right under his row (`table` option `expand`): the stat, his usual in grey, the cell tinted by the z difference.
   "Highlight teams" (client-side, `ftna.easeHighlight`): picked teams' rows bold, kept across filter changes.
   Set lineups' Game column shows the opponent's full-season Ease rank (1 = easiest of 30) overall and for the player's own
   positions (`services._lineup_ease`, `ease_ranks` cached per league/position until the box scores change; `position` may be "PG/SG").

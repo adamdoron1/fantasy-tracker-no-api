@@ -372,7 +372,7 @@ def _played_filter(games: pd.DataFrame, cond: dict, all_rows: pd.DataFrame) -> p
 
 
 def ease(league_id: str | None, position: str | None = None, span: dict | None = None, pool_size: int | None = None,
-         conditions: list[dict] | None = None, venue: str | None = None) -> dict:
+         conditions: list[dict] | None = None, venue: str | None = None, team: str | None = None) -> dict:
     """Ease tab: how much more (or less) the top players put up against each NBA team.
 
     The pool: the top pool_size players by Actual $ (default the league's teams x 13), only those eligible at
@@ -381,7 +381,9 @@ def ease(league_id: str | None, position: str | None = None, span: dict | None =
     each game on the game log's scale (_game_scale; FT% left out). venue "home" / "away": only games with the
     opponent at home / away (the season mean stays every game). A team's number per category is the plain mean
     over the pool players who faced it, Value the mean of its categories. The % columns: those players' stat
-    against the team over their season average, summed over them (so a 20-point scorer weighs more than a 5)."""
+    against the team over their season average, summed over them (so a 20-point scorer weighs more than a 5).
+    team: also "detail" for that team: every pool player who faced it (his share of each number) and each of those
+    games against his season average (_ease_detail)."""
     lg = _load_league(league_id) if league_id else None
     nteams = len((lg or {}).get("teams", {})) or 12
     pool_size = int(pool_size or nteams * ROSTER_SIZE)
@@ -421,29 +423,63 @@ def ease(league_id: str | None, position: str | None = None, span: dict | None =
     base = season.loc[per.index.get_level_values("norm")].set_index(per.index)
     diff = per - base
     cats = _game_scale(nteams)["cats"]
-    v = pd.DataFrame(index=per.index)
-    for col in EASE_CATS:
-        c, src = cats[col], _GAME_Z[col]
-        v[col] = c[0] * diff[src[0]] + c[1] * diff[src[1]] if isinstance(src, tuple) else c[0] * diff[src]
+    v = pd.DataFrame(_game_v(cats, diff), index=per.index)
     team_v = v.groupby(level="opponent").mean()
     sums = per.groupby(level="opponent").sum()
     base_sums = base.groupby(level="opponent").sum()
     teams = []
-    for team in team_v.index:
-        pct = {col: (float(sums.at[team, src] / base_sums.at[team, src] - 1) if base_sums.at[team, src] else None)
+    for opp in team_v.index:
+        pct = {col: (float(sums.at[opp, src] / base_sums.at[opp, src] - 1) if base_sums.at[opp, src] else None)
                for col, src in _EASE_PCT.items()}
-        teams.append({"team": team, "value": round(float(team_v.loc[team].mean()), 3),
-                      "v": {col: round(float(team_v.at[team, col]), 3) for col in EASE_CATS},
+        teams.append({"team": opp, "value": round(float(team_v.loc[opp].mean()), 3),
+                      "v": {col: round(float(team_v.at[opp, col]), 3) for col in EASE_CATS},
                       "pct": {k: None if x is None else round(x, 4) for k, x in pct.items()},
-                      "players": int(counts.at[team, "players"]), "games": int(counts.at[team, "games"])})
+                      "players": int(counts.at[opp, "players"]), "games": int(counts.at[opp, "games"])})
     teams.sort(key=lambda t: -t["value"])
+    detail = _ease_detail(team, vs, season, cats, v) if team else None
     latest = rows.sort_values("game_date").groupby("norm").last()
     return {"nteams": nteams, "pool_size": pool_size, "position": position or "", "venue": venue or "", "players": len(pool),
             "no_position": [latest.at[k, "name"] if k in latest.index else k for k in unknown],
             "span_dates": [vs["game_date"].min(), vs["game_date"].max()] if len(vs) else [None, None],
             "labels": {c: _CAT_LABEL[c] for c in EASE_CATS}, "pct_labels": {c: _CAT_LABEL[c] for c in _EASE_PCT},
-            "conditions": applied, "teams": teams,
+            "conditions": applied, "teams": teams, "detail": detail,
             "names": sorted({f"{n} ({t})" for n, t in zip(latest["name"], latest["team"])})}
+
+
+def _game_v(cats: dict, diff: pd.DataFrame | pd.Series) -> dict[str, object]:
+    """Stats minus his season mean on the game log's z scale, per Ease category (as in ease)."""
+    out = {}
+    for col in EASE_CATS:
+        c, src = cats[col], _GAME_Z[col]
+        out[col] = c[0] * diff[src[0]] + c[1] * diff[src[1]] if isinstance(src, tuple) else c[0] * diff[src]
+    return out
+
+
+def _ease_detail(team: str, vs: pd.DataFrame, season: pd.DataFrame, cats: dict, v: pd.DataFrame) -> dict:
+    """One team's Ease, broken down: per pool player who faced it, his games against it (each game's stats, his
+    season averages, and the difference in z per category; Value = their mean) and his own numbers (the mean of
+    his games), which the team's are the plain mean of."""
+    games = vs[vs["opponent"] == team].sort_values("game_date", ascending=False)
+    if games.empty:
+        raise KeyError(f"No games against {team} in this selection")
+    stat_cols = list(season.columns)
+    players = []
+    for norm, g in games.groupby("norm", sort=False):
+        usual = season.loc[norm]
+        gv = _game_v(cats, g[stat_cols] - usual)
+        rows = []
+        for i, (_, r) in enumerate(g.iterrows()):
+            z = {col: round(float(gv[col].iloc[i]), 3) for col in EASE_CATS}
+            rows.append({"date": r["game_date"], "home": bool(r["home"]), "min": round(float(r["min"]), 1),
+                         "stats": {k: int(r[k]) for k in stat_cols}, "v": z,
+                         "value": round(sum(z.values()) / len(z), 3)})
+        mine = {col: round(float(v.at[(norm, team), col]), 3) for col in EASE_CATS}
+        players.append({"key": norm, "name": g["name"].iloc[0], "nba_team": g["team"].iloc[0] if "team" in g else "",
+                        "games": len(rows), "v": mine, "value": round(sum(mine.values()) / len(mine), 3),
+                        "usual": {k: round(float(usual[k]), 2) for k in stat_cols},
+                        "vs": {k: round(float(g[k].mean()), 2) for k in stat_cols}, "game_rows": rows})
+    players.sort(key=lambda p: -p["value"])
+    return {"team": team, "players": players}
 
 
 _ease_rank_cache: dict[tuple, dict[str, dict]] = {}
