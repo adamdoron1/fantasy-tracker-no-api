@@ -32,6 +32,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (full season / past week / 2 weeks / month / last N games / date range) and "only games with X+ minutes" go to
   `/api/pricing` as `span` → `stats_source.span_stats` (box scores are stored per game in DuckDB `boxscores` and
   averaged on the fly). Both Blend $ and Actual $ use it; other tabs always use the full season.
+- Pricing "Advanced stats" box (`ftna.pricingAdvanced`; `advanced.py`, `POST /api/advanced {span}`): deflections, contested shots
+  (NBA.com hustle stats), rim contests (`LeagueDashPtStats` Defense `DEF_RIM_FGA`), potential assists (Passing) per game, with the
+  span's dates as NBA.com's DateFrom/DateTo; "last N games" and a minutes cutoff are refused (NBA.com can't filter so). Cached 3 h;
+  matched to rows by name without accents; shown and filterable, never priced.
 - Team z tab: mean z per category per roster, plain (every player alike, default) or weighted by games (toggle, `ftna.teamzMean`).
 - Standings: clicking a team name opens its roster's prices (`/api/league/{id}/team-prices`, `services.team_prices`:
   Actual $, and Punt $ = Actual $ under my punt for my team). Pricing Filters: "Teams" picks fantasy teams (and/or Free agent),
@@ -56,6 +60,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   is remade every day his team plays by `watch.sync_permanent` in `balance_plans` (watcher field `permanent` = template id, once
   a day, kept whatever happens to it). Refused unless every condition is about a player of his own NBA team (`watch.player_teams()`
   wins over the team picked) and the spot is ANY or BN; a day where a condition's player has since left his team is skipped with a warning.
+  The plan holds a player some watcher (not ris) is still waiting to move in on BN (`services._held_for_watchers`), with an active
+  spot kept empty as for roster-if-starting unless the watcher benches a chosen player; the day's permanent watchers are made first.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every

@@ -52,12 +52,21 @@ const signed = (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}`;
 const ato = (r) => (r["to/g"] > 0 ? r["a/g"] / r["to/g"] : 0);
 const fmtAto = (v) => v.toFixed(2);
 
+// Advanced stats (NBA.com tracking, per game; the "Advanced stats" box): [key, label, what it is]. Never priced.
+const ADVANCED = [
+  ["deflections", "Deflections", "Times he got a hand on an opponent's pass or dribble (hustle stats)"],
+  ["contested", "Contested", "Opponent shots he contested, 2s and 3s (hustle stats)"],
+  ["rim_contests", "Rim contests", "Opponent shots at the rim he defended (within 6 feet of the basket)"],
+  ["potential_ast", "Potential ast", "Passes that would have been an assist if the shot had gone in"],
+];
+
 // What the "Show only players with" rows can test: every category's stat and its z, A/TO, and a few more columns.
 const FILTER_FIELDS = [
   ...PUNTABLE.map((c) => [c, c]),
   ...PUNTABLE.map((c) => [`z_${c}`, `${c} z`]),
   ["ato", "a/to"],
   ["Season_Price", "Actual $"], ["Price", "Blend $"], ["Mean_Z", "Mean z"], ["g", "games"], ["mpg", "minutes"],
+  ...ADVANCED.map(([k, label]) => [k, label]),
 ];
 const fieldLabel = (f) => FILTER_FIELDS.find(([k]) => k === f)?.[1] ?? f;
 // A filter's number as typed; for FG% / FT% stats 45 means .450, like the table shows.
@@ -131,6 +140,8 @@ export async function render(el, { leagueId }) {
     onchange: remember("ftna.pricingOverweight", () => num(overweight)) });
   const perPlayer = h("input", { type: "checkbox", checked: getPref("ftna.pricingPlayerWeights", "1") === "1",
     onchange: remember("ftna.pricingPlayerWeights", () => (perPlayer.checked ? "1" : "0")) });
+  const advanced = h("input", { type: "checkbox", checked: getPref("ftna.pricingAdvanced", "0") === "1",
+    onchange: remember("ftna.pricingAdvanced", () => (advanced.checked ? "1" : "0")) });
   // Only players of the fantasy teams picked (none picked = everyone), remembered per league.
   const FREE = "Free agent";
   const teamsKey = `ftna.pricingTeams.${leagueId}`;
@@ -184,6 +195,7 @@ export async function render(el, { leagueId }) {
   let res = null;
   let punted = new Set(); // the punts res was calculated with
   let blended = false; // whether res used the projection and player weights (then Blend $ shows)
+  let adv = null; // the advanced stats res was merged with: {matched} or {error}; null = not asked
 
   function draw() {
     if (!res) return;
@@ -203,9 +215,13 @@ export async function render(el, { leagueId }) {
     const shown = res.players.filter((p) => fold(p.Name).includes(fold(search.value.trim()))
       && (!pickedTeams.size || pickedTeams.has(p.Owner || FREE)) && passes(p, filters));
     const active = filters.filter((f) => filterValue(f) !== null).length;
+    const advShown = adv && !adv.error;
     out.replaceChildren(
       h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, games + note
         + (active ? ` ${shown.length} of ${res.players.length} players pass the filters.` : ""))),
+      adv?.error ? h("p", { class: "error small" }, `Advanced stats: ${adv.error}`) : null,
+      advShown ? h("p", { class: "muted small" }, `Advanced stats: NBA.com tracking, per game over the same dates (${adv.season} season); `
+        + `found for ${adv.matched} of ${res.players.length} players. They don't count toward any price.`) : null,
       table(shown, [
         { key: "Rank", label: "#", fmt: "int", cls: "num" },
         { key: "Name", label: "Player", player: true },
@@ -226,7 +242,9 @@ export async function render(el, { leagueId }) {
         }] : []),
         { key: "Mean_Z", label: "Mean z", fmt: "dec2", cls: "num", style: (r) => zStyle(r.Mean_Z) },
         { key: "g", fmt: "int", cls: "num" },
+        { key: "mpg", label: "min", fmt: "dec1", cls: "num", title: "Minutes per game (over the same games as the stats)" },
         ...categoryColumns(view, punted),
+        ...(advShown ? ADVANCED.map(([k, label, title], i) => ({ key: k, label, title, fmt: "dec1", cls: `num${i === 0 ? " sep" : ""}` })) : []),
       ]),
     );
   }
@@ -248,6 +266,7 @@ export async function render(el, { leagueId }) {
     if (punts.size) parts.push(`punt ${[...punts].join(", ")}`);
     if (perPlayer.checked) parts.push("projection + player weights");
     if (freeOnly.checked) parts.push("free agents only");
+    if (advanced.checked) parts.push("advanced stats");
     if (pickedTeams.size) parts.push(`teams: ${[...pickedTeams].join(", ")}`);
     for (const f of filters) {
       if (filterValue(f) !== null) parts.push(`${fieldLabel(f.field)} ${f.op === "below" ? "≤" : "≥"} ${f.value}`);
@@ -258,6 +277,8 @@ export async function render(el, { leagueId }) {
   async function run() {
     describe();
     const sent = new Set(punts);
+    // Asked for alongside the prices (NBA.com can take a few seconds); a failure only drops these columns.
+    const advAsk = advanced.checked ? post("/api/advanced", { span: span() }).catch((e) => ({ error: e.message })) : null;
     const data = await load(out, () =>
       post("/api/pricing", {
         punt_categories: [...sent],
@@ -273,6 +294,20 @@ export async function render(el, { leagueId }) {
     );
     if (!data) return;
     data.players.forEach((p) => { p.ato = ato(p); });
+    adv = null;
+    if (advAsk) {
+      const a = await advAsk;
+      if (a.error) adv = { error: a.error };
+      else {
+        let matched = 0;
+        for (const p of data.players) {
+          const row = a.players[fold(p.Name).trim()];
+          if (row) matched += 1;
+          for (const [k] of ADVANCED) p[k] = row ? row[k] : null;
+        }
+        adv = { matched, season: a.season };
+      }
+    }
     // Rank by price among the players shown, so it stays put when another column is sorted.
     const key = perPlayer.checked ? "Price" : "Season_Price";
     [...data.players].sort((a, b) => (b[key] ?? -1e9) - (a[key] ?? -1e9)).forEach((p, i) => { p.Rank = i + 1; });
@@ -315,6 +350,9 @@ export async function render(el, { leagueId }) {
           + "Projection = games box) and the Player weights tab. Unticked: the stats only (Actual $)." },
         perPlayer, "Use player weights and projection"),
       h("label", { class: "inline" }, freeOnly, "Free agents only"),
+      h("label", { class: "inline", title: "Also show deflections, contested shots, rim contests and potential assists per game "
+        + "(NBA.com tracking, same dates; only for date spans, not last N games or a minutes cutoff). Not priced." },
+      advanced, "Advanced stats"),
       teamsPick,
     ),
     h("div", { class: "controls" },

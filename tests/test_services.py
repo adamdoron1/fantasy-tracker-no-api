@@ -673,3 +673,11 @@ def test_price_math_game_of_zeros_is_each_categorys_minus_mean_over_std(pool: No
     slope, intercept = services._game_scale(12)["line"]
     assert zero["Z"] == pytest.approx(sum(zero["z"].values()))
     assert zero["price"] == pytest.approx(slope * zero["Z"] + intercept)
+
+
+def test_held_for_watchers_keeps_players_waiting_to_be_moved_in():
+    """Draymond in if Curry starts: held on BN with a spot kept open; one benching a chosen player only waits on BN."""
+    w = lambda pid, **kw: {"league_id": "L", "date": "d", "player_id": pid, "state": "watching", "slot": "ANY", **kw}  # noqa: E731
+    watchers = [w("1"), w("2", slot="PG", bench_id="9"), w("3", slot="SF"),
+                w("4", slot="BN"), w("5", auto="ris"), w("6", state="done"), w("7", date="other"), w("8", league_id="M")]
+    assert services._held_for_watchers(watchers, "L", "d") == ({"1", "2", "3"}, {"1", "3"})

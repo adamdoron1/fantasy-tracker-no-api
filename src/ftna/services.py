@@ -1334,6 +1334,16 @@ def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], reserv
             + [body(pid, "BN", "not_starting") for pid in bench_if_not])
 
 
+def _held_for_watchers(watchers: list[dict], league_id: str, date: str) -> tuple[set[str], set[str]]:
+    """Players a watcher of the day is still waiting to move in (not roster-if-starting's, planned apart): (held, open).
+    held: kept on BN by the plan; open: those of them who also get an active spot kept empty, so the watcher can put
+    them in without benching anyone (into any open spot, or into a spot that was empty). One whose watcher benches a
+    chosen player just waits on BN: the watcher makes the room."""
+    mine = [w for w in watchers if w["league_id"] == league_id and w["date"] == date and w["state"] == "watching"
+            and w["slot"] != "BN" and w.get("auto") != "ris"]
+    return {w["player_id"] for w in mine}, {w["player_id"] for w in mine if not w.get("bench_id")}
+
+
 def balance_plans(date: str | None) -> dict:
     """A lineup for my team in every league read for the date: balanced in roto
     leagues, just filled with players who have a game in head-to-head ones.
@@ -1400,14 +1410,19 @@ def balance_plans(date: str | None) -> dict:
                 "dnr": p["player_id"] in do_not_roster.get(lg["league_id"], {}),
                 "ris": p["player_id"] in ris,
             })
+        if date >= today:  # first, so the plan below already holds a spot for today's permanent watchers
+            entry["warnings"] += watch.sync_permanent(lg["league_id"], team_id, date, players)
+        held, held_open = _held_for_watchers(watch.watchers(), lg["league_id"], date)
         if not teams_playing and not any(p["opponent"] for p in players):
             entry["warnings"].append("No games found for this date in Yahoo's page or the NBA schedule")
         # Roster-if-starting players (until a watcher moved them in): one with a game is planned first, into an
         # active spot he's eligible for; that spot is then left empty and he waits on BN, so the watcher can move
         # him in without benching anyone. One without a game stays on BN, as do-not-roster.
-        waiting = {p["player_id"] for p in players if p["ris"] and p["player_id"] not in moved_in and not p["locked"]}
+        # A custom watcher's player waiting to be moved in (e.g. "Draymond in if Curry starts") is held the same way.
+        waiting = {p["player_id"] for p in players if (p["ris"] and p["player_id"] not in moved_in or p["player_id"] in held)
+                   and not p["locked"]}
         reserve = {p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]
-                   and p["player_id"] not in scratched}
+                   and p["player_id"] not in scratched and (p["ris"] or p["player_id"] in held_open)}
         try:
             result_plan = balance.plan(
                 [{**p, "dnr": p["dnr"] or (p["player_id"] in waiting and p["player_id"] not in reserve),
@@ -1441,9 +1456,9 @@ def balance_plans(date: str | None) -> dict:
             # Bench him if his verified lineup doesn't have him: every roster-if-starting player with a game
             # today, also one already moved in (a late scratch).
             bench_if_not = [p["player_id"] for p in players if p["ris"] and p["playing"] and not p["locked"]]
-            wanted = _ris_watchers(lg, team_id, date, players, reserved, bench_if_not)
+            ris_reserved = {pid: slot for pid, slot in reserved.items() if pid in ris}
+            wanted = _ris_watchers(lg, team_id, date, players, ris_reserved, bench_if_not)
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
-            entry["warnings"] += watch.sync_permanent(lg["league_id"], team_id, date, players)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
                                                     "trigger", "trigger_name", "trigger_team", "also", "state", "auto",
                                                     "permanent")}

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ftna import headshots, matchup, names, services, stats_source, stattracker, store, watch
+from ftna import advanced, headshots, matchup, names, services, stats_source, stattracker, store, watch
 from ftna.config import HOST, PORT, ROOT
 from ftna.crawl import Job, crawl
 from ftna.tracker.rest_of_season_projector import _normalize_name
@@ -143,6 +143,16 @@ def check_watcher(body: WatcherBody):
 def add_watcher(body: WatcherBody):
     w = body.model_dump()
     return watch.add(w, w.pop("place"))
+
+
+class AdvancedBody(BaseModel):
+    span: dict | None = None  # the Pricing tab's span (dates only)
+
+
+@app.post("/api/advanced")
+def post_advanced(body: AdvancedBody):
+    """Deflections, contested shots, rim contests, potential assists per game (NBA.com), for the Pricing tab."""
+    return advanced.advanced_stats(body.span)
 
 
 class PermanentWatcherBody(BaseModel):

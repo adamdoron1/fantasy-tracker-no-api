@@ -135,6 +135,7 @@ function planRows(l) {
     const p = byId[w.player_id];
     if (!p) continue;
     if (w.slot === "BN" && p.planned === "BN") continue; // a bench-if-not-starting watcher for a player already on BN
+    if (w.slot === "ANY" && !INACTIVE.includes(p.planned)) continue; // "into any open spot" for a player the plan already starts
     const any = w.slot === "ANY"; // "any open spot": shown after the last active spot
     const when = conditionsText([w, ...(w.also || [])], (c) => (c.trigger_name === w.player_name ? WHEN[c.trigger] || c.trigger
       : `${c.trigger_name} ${WHEN[c.trigger] || c.trigger}`));
