@@ -211,6 +211,16 @@ def teamlogs(league_id: str, day: str) -> dict[str, dict]:
     return _load(league_id)["logs"].get(day, {})
 
 
+def latest_logs(league_id: str, team_ids: list[str]) -> tuple[str, dict[str, dict]]:
+    """(day, {team_id: season totals line}) from the latest day that has every one of team_ids' team logs.
+    Raises ValueError when no saved day has them all."""
+    for day, logs in sorted(_load(league_id)["logs"].items(), reverse=True):
+        if all(t in logs for t in team_ids):
+            return day, {t: logs[t]["line"] for t in team_ids}
+    raise ValueError("No saved day has every team's season log yet (read before the day's first game by "
+                     "Refresh from Yahoo or the Stats tracker tab; roto leagues only)")
+
+
 def wants_teamlogs(league_id: str) -> list[str]:
     """Before the day's first game: the teams whose start doesn't come from a team log with last night's
     games in it yet (else [])."""

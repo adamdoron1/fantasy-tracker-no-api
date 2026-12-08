@@ -32,6 +32,11 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (full season / past week / 2 weeks / month / last N games / date range) and "only games with X+ minutes" go to
   `/api/pricing` as `span` → `stats_source.span_stats` (box scores are stored per game in DuckDB `boxscores` and
   averaged on the fly). Both Blend $ and Actual $ use it; other tabs always use the full season.
+- Pricing "Use per team percentage contribution values" (`ftna.pricingTeamPct`, team picker per league `ftna.pricingTeamPctTeam.<league>`,
+  default my team; `team_pct` / `team_pct_team` in `/api/pricing`, `services._team_pct`, ⓘ explains it): FG% / FT% z for one fantasy team's
+  volume, impact = attempts x (pct - the pool's pct) x (league mean attempts per GP / the team's), on the pool's own z line (`_z_line`; the
+  team's own pct is shown but not used); attempts per GP from its season team log (`stattracker.latest_logs`: the latest day with every team's log; none = error, roto only).
+  Adds Team $ (the normal price + slope x the weighted z change; at $1 or less on the extended line) and "vs normal"; other tabs never use it.
 - Pricing "Advanced stats" box (`ftna.pricingAdvanced`; `advanced.py`, `POST /api/advanced {span}`): deflections, contested shots
   (NBA.com hustle stats), rim contests (`LeagueDashPtStats` Defense `DEF_RIM_FGA`), potential assists (Passing) per game, with the
   span's dates as NBA.com's DateFrom/DateTo; "last N games" and a minutes cutoff are refused (NBA.com can't filter so). Cached 3 h;

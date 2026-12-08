@@ -142,6 +142,30 @@ export async function render(el, { leagueId }) {
     onchange: remember("ftna.pricingPlayerWeights", () => (perPlayer.checked ? "1" : "0")) });
   const advanced = h("input", { type: "checkbox", checked: getPref("ftna.pricingAdvanced", "0") === "1",
     onchange: remember("ftna.pricingAdvanced", () => (advanced.checked ? "1" : "0")) });
+  // Per team FG% / FT% values: one team's own percentages and attempts per game instead of the pool's.
+  const teamPct = h("input", { type: "checkbox", checked: getPref("ftna.pricingTeamPct", "0") === "1",
+    onchange: () => { teamPctPick.hidden = !teamPct.checked; remember("ftna.pricingTeamPct", () => (teamPct.checked ? "1" : "0"))(); } });
+  const teamPctKey = `ftna.pricingTeamPctTeam.${leagueId}`;
+  const teamPctPick = h("select", { hidden: !teamPct.checked, onchange: remember(teamPctKey, () => teamPctPick.value) });
+  // ⓘ next to it: a short explanation with an example, opened and closed in place.
+  const teamPctHelp = h("div", { hidden: true }, h("div", { class: "card small" },
+    h("strong", {}, "Per team percentage values"),
+    h("p", {}, "FG% and FT% count more for a team that takes few shots (each shot moves its % more) and less for one that takes many."),
+    h("p", {}, h("code", {}, "impact = his attempts × (his % − league %) × (league avg attempts ÷ team's attempts)")),
+    h("p", {}, "The team's attempts per game come from its season so far; its own % isn't used. Other categories don't change."),
+    h("p", {}, "Example: a player shooting 88% on 10 FTA a game, league 78%."),
+    h("ul", {},
+      h("li", {}, "Team with average FTA: 10 × 0.10 × 1.0 = 1.0 (same as normal)"),
+      h("li", {}, "Team taking 30% fewer FTA: 10 × 0.10 × 1.43 = 1.43, so worth more"),
+      h("li", {}, "Team taking 20% more FTA: 10 × 0.10 × 0.83 = 0.83, so worth less")),
+    h("p", {}, "Team $ = his price with these values; vs normal = the difference.")));
+  const teamPctInfo = h("button", { type: "button", class: "link", title: "What this does",
+    onclick: () => { teamPctHelp.hidden = !teamPctHelp.hidden; } }, "ⓘ");
+  function drawTeamPct(info) {
+    if (!info) return;
+    teamPctPick.replaceChildren(...info.teams.map((t) => h("option", { value: t.team_id }, t.name)));
+    teamPctPick.value = info.team_id;
+  }
   // Only players of the fantasy teams picked (none picked = everyone), remembered per league.
   const FREE = "Free agent";
   const teamsKey = `ftna.pricingTeams.${leagueId}`;
@@ -216,10 +240,18 @@ export async function render(el, { leagueId }) {
       && (!pickedTeams.size || pickedTeams.has(p.Owner || FREE)) && passes(p, filters));
     const active = filters.filter((f) => filterValue(f) !== null).length;
     const advShown = adv && !adv.error;
-    out.replaceChildren(
+    const tp = res.team_pct;
+    const pctText = (c) => `${tp[c].att.toFixed(1)} ${c === "fg%" ? "FGA" : "FTA"} per game (league ${tp[c].avg_att.toFixed(1)}: `
+      + `${c} impacts ×${tp[c].scale.toFixed(2)})`;
+    const teamNote = tp ? h("p", { class: "muted small" }, `Team $ is for ${tp.team}: ${pctText("fg%")}, ${pctText("ft%")}, `
+      + `over ${tp.games} games played (team log of ${tp.day}). Each player's FG% / FT% impact is attempts × (his % − the league's %) `
+      + `× league attempts ÷ the team's; the team's own % isn't used and the other categories don't change.`) : null;
+    // replaceChildren would print a null as the text "null": the lines that aren't there are dropped.
+    out.replaceChildren(...[
       h("div", { class: "controls" }, toggle, h("span", { class: "muted small" }, games + note
         + (active ? ` ${shown.length} of ${res.players.length} players pass the filters.` : ""))),
       adv?.error ? h("p", { class: "error small" }, `Advanced stats: ${adv.error}`) : null,
+      teamNote,
       advShown ? h("p", { class: "muted small" }, `Advanced stats: NBA.com tracking, per game over the same dates (${adv.season} season); `
         + `found for ${adv.matched} of ${res.players.length} players. They don't count toward any price.`) : null,
       table(shown, [
@@ -236,6 +268,16 @@ export async function render(el, { leagueId }) {
           fmt: (v) => (v < 0 ? `-${(-v).toFixed(1)}` : v.toFixed(1)),
           style: (r) => (r.Season_Price < 0 ? "color: var(--error)" : ""),
         },
+        ...(tp ? [{
+          key: "Team_Price", label: "Team $", cls: "num",
+          title: `${blended ? "Blend $" : "Actual $"} with FG% / FT% valued for ${tp.team} (players at $1 or less continue on the price line, so it can go negative)`,
+          fmt: (v) => (v == null ? "—" : v.toFixed(1)),
+        }, {
+          key: "Team_Diff", label: "vs normal", cls: "num",
+          title: `Team $ minus the normal price: what ${tp.team}'s own FG% / FT% and shot volume add or take away`,
+          render: (r) => (r.Team_Diff == null ? "—" : signed(r.Team_Diff)),
+          style: (r) => (r.Team_Diff > 0 ? "color: var(--ok)" : r.Team_Diff < 0 ? "color: var(--error)" : ""),
+        }] : []),
         ...(punted.size ? [{
           key: "Price_Change", label: "vs no punt", cls: "num",
           render: (r) => (r.Price_Change == null ? "—" : signed(r.Price_Change)),
@@ -244,9 +286,11 @@ export async function render(el, { leagueId }) {
         { key: "g", fmt: "int", cls: "num" },
         { key: "mpg", label: "min", fmt: "dec1", cls: "num", title: "Minutes per game (over the same games as the stats)" },
         ...categoryColumns(view, punted),
+        ...(tp && view === "z" ? ["fg%", "ft%"].map((c) => ({ key: `team_z_${c}`, label: `${c} z team`, fmt: "dec2", cls: "num",
+          title: `${c} z for ${tp.team}`, style: (r) => zStyle(r[`team_z_${c}`]) })) : []),
         ...(advShown ? ADVANCED.map(([k, label, title], i) => ({ key: k, label, title, fmt: "dec1", cls: `num${i === 0 ? " sep" : ""}` })) : []),
       ]),
-    );
+    ].filter(Boolean));
   }
 
   function span() {
@@ -267,6 +311,7 @@ export async function render(el, { leagueId }) {
     if (perPlayer.checked) parts.push("projection + player weights");
     if (freeOnly.checked) parts.push("free agents only");
     if (advanced.checked) parts.push("advanced stats");
+    if (teamPct.checked) parts.push(`team % values${teamPctPick.selectedOptions[0] ? `: ${teamPctPick.selectedOptions[0].text}` : ""}`);
     if (pickedTeams.size) parts.push(`teams: ${[...pickedTeams].join(", ")}`);
     for (const f of filters) {
       if (filterValue(f) !== null) parts.push(`${fieldLabel(f.field)} ${f.op === "below" ? "≤" : "≥"} ${f.value}`);
@@ -288,6 +333,8 @@ export async function render(el, { leagueId }) {
         max_overweight: Math.max(0, Number(overweight.value) || 0),
         per_player_weights: perPlayer.checked,
         span: span(),
+        team_pct: teamPct.checked,
+        team_pct_team: getPref(teamPctKey, "") || null,
         // Unticked: season stats only, so the z-scores and $ per category match Actual $.
         ...(perPlayer.checked ? {} : { projection_weight_games: 0 }),
       }),
@@ -312,6 +359,7 @@ export async function render(el, { leagueId }) {
     const key = perPlayer.checked ? "Price" : "Season_Price";
     [...data.players].sort((a, b) => (b[key] ?? -1e9) - (a[key] ?? -1e9)).forEach((p, i) => { p.Rank = i + 1; });
     res = data;
+    drawTeamPct(data.team_pct);
     const owners = [...new Set(data.players.map((p) => p.Owner).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     drawTeams([...owners, FREE]);
     blended = perPlayer.checked;
@@ -353,8 +401,15 @@ export async function render(el, { leagueId }) {
       h("label", { class: "inline", title: "Also show deflections, contested shots, rim contests and potential assists per game "
         + "(NBA.com tracking, same dates; only for date spans, not last N games or a minutes cutoff). Not priced." },
       advanced, "Advanced stats"),
+      h("label", { class: "inline", title: "Also price FG% and FT% for one fantasy team: a player's impact (against the league's "
+        + "percentage) is scaled by how many shots that team takes per game compared with the league (from its season team log). "
+        + "Adds Team $ and its difference from the normal price." },
+      teamPct, "Use per team percentage contribution values"),
+      teamPctInfo,
+      teamPctPick,
       teamsPick,
     ),
+    teamPctHelp,
     h("div", { class: "controls" },
       h("span", { class: "muted", title: "Only players for whom every row holds. They only hide players: "
         + "the prices are still calculated over everyone, and a/to never counts toward a price." }, "Show only players with:"),

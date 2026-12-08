@@ -168,12 +168,12 @@ def test_team_prices_needs_a_team(client, monkeypatch):
 def test_pricing_passes_defaults_and_clamps_overweight(client, monkeypatch):
     calls = recorder(monkeypatch, services, "pricing", {"players": []})
     assert client.post("/api/pricing", json={}).json() == {"players": []}
-    assert calls[-1] == ([], None, 12, 200, None, False, None, 0.0, False, None)
+    assert calls[-1] == ([], None, 12, 200, None, False, None, 0.0, False, None, False, None)
     span = {"kind": "last_games", "games": 5, "min_minutes": 20}
     client.post("/api/pricing", json={"punt_categories": ["to/g"], "nteams": 10, "budget": 100,
                                       "league_id": LEAGUE, "max_overweight": -2, "per_player_weights": True,
-                                      "span": span, "projection_weight_games": 15})
-    assert calls[-1] == (["to/g"], None, 10, 100, LEAGUE, False, 15.0, 0.0, True, span)
+                                      "span": span, "projection_weight_games": 15, "team_pct": True, "team_pct_team": "3"})
+    assert calls[-1] == (["to/g"], None, 10, 100, LEAGUE, False, 15.0, 0.0, True, span, True, "3")
 
 
 @pytest.mark.parametrize("body", [{"punt_categories": "to/g"}, {"nteams": "twelve"}, {"span": [1, 2]}])

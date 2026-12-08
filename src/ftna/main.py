@@ -550,13 +550,16 @@ class PricingBody(BaseModel):
     max_overweight: float = 0.0  # DraftUtils' correlation weighting under a punt; 0 = equal weights
     per_player_weights: bool = False  # apply the Player weights tab's overrides
     span: dict | None = None  # which games the stats come from: stats_source.span_stats
+    team_pct: bool = False  # also price FG% / FT% for one fantasy team (services._team_pct)
+    team_pct_team: str | None = None  # that team's id; None = mine
 
 
 @app.post("/api/pricing")
 def post_pricing(body: PricingBody):
     return services.pricing(body.punt_categories, body.min_games, body.nteams, body.budget,
                             body.league_id, body.free_agents_only, body.projection_weight_games,
-                            max(0.0, body.max_overweight), body.per_player_weights, body.span)
+                            max(0.0, body.max_overweight), body.per_player_weights, body.span,
+                            body.team_pct, body.team_pct_team)
 
 
 # --- NBA data ----------------------------------------------------------------

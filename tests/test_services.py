@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ftna import services, stats_source, store
+from ftna import services, stats_source, stattracker, store
 from ftna.config import DB_PATH
 from ftna.tracker.schedule_planner import _normalize_name
 
@@ -284,6 +284,41 @@ def test_team_prices_give_actual_and_my_punt_price(pool: None):
     assert theirs["players"][0]["punt"] == services.lineup_prices(2, ["b/g"], actual=True)[key(5)]
     with pytest.raises(KeyError):
         services.team_prices("L1", "No Such Team")
+
+
+def save_team_logs(league_id: str, lines: dict[str, tuple[int, int, int, int, int]], day: str = "2026-11-20") -> None:
+    """Season team logs as the Stats tracker saves them: {team_id: (GP, FGM, FGA, FTM, FTA)}."""
+    logs = {tid: {"at": f"{day}T04:00:00-05:00", "line": {"GP": gp, "FGM": fgm, "FGA": fga, "FTM": ftm, "FTA": fta}}
+            for tid, (gp, fgm, fga, ftm, fta) in lines.items()}
+    stattracker._write(league_id, {"logs": {day: logs}, "lines": {}, "starts": {}})
+
+
+def test_team_pct_prices_fg_and_ft_against_one_teams_pct_and_volume(pool: None):
+    save_league("L1", {"1": [pname(0)], "2": [pname(5)]})
+    run = lambda team=None: services.pricing(None, None, 2, 200, "L1", False, projection_weight_games=0,  # noqa: E731
+                                             team_pct=True, team_pct_team=team)
+    with pytest.raises(ValueError, match="season log"):
+        run()
+    normal = services.pricing(None, None, 2, 200, "L1", False, projection_weight_games=0)
+    assert normal["team_pct"] is None and "Team_Price" not in normal["players"][0]
+
+    # Team 1 takes half team 2's shots per game: 2/3 of the league's mean, so its impacts are x1.5; team 2's x0.75.
+    # Their own percentages (30% and 95%) don't matter: impact is measured against the pool's.
+    save_team_logs("L1", {"1": (1000, 300_000, 1_000_000, 300_000, 1_000_000),
+                          "2": (1000, 1_900_000, 2_000_000, 1_900_000, 2_000_000)})
+    mine, theirs = run(), run("2")
+    assert mine["team_pct"]["team_id"] == "1" and mine["team_pct"]["mine"] and not theirs["team_pct"]["mine"]
+    assert mine["team_pct"]["fg%"]["scale"] == 1.5 and theirs["team_pct"]["ft%"]["scale"] == 0.75
+    assert [t["team_id"] for t in mine["team_pct"]["teams"]] == ["1", "2"]
+    for out, scale in ((mine, 1.5), (theirs, 0.75)):
+        assert [p["Price"] for p in out["players"]] == [p["Price"] for p in normal["players"]]  # normal prices stay
+        for p in out["players"]:
+            for c in ("fg%", "ft%"):  # the pool's impacts average 0, so the team's z is the normal z x the scale
+                assert p[f"team_z_{c}"] == pytest.approx(scale * p[f"z_{c}"], abs=0.006)
+            if p["Price"] > 1:
+                assert p["Team_Price"] == pytest.approx(p["Price"] + p["Team_Diff"], abs=0.06)
+    with pytest.raises(KeyError):
+        run("9")
 
 
 def test_roster_values_sum_blend_prices_by_sign_and_my_punt(pool: None):

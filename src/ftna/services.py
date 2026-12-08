@@ -17,7 +17,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from ftna import balance, names, stats_source, store, watch
+from ftna import balance, names, stats_source, stattracker, store, watch
 from ftna.config import DATA_DIR, DB_PATH, SCHEDULE_SEASON_YEAR, SEASON_START
 from ftna.crawl import ET, crawl
 from ftna.scraped_league import AllLeaguesPlayers, _number, league_data
@@ -206,6 +206,26 @@ _GAME_Z = {"p/g": "PTS", "3/g": "3PM", "r/g": "REB", "a/g": "AST", "s/g": "STL",
 _game_scale_cache: dict[tuple, dict] = {}
 
 
+_ATTEMPTS = {"fg%": "fga/g", "ft%": "fta/g"}
+
+
+def _z_line(both: pd.DataFrame, col: str) -> list[float]:
+    """The exact line a category's z follows in the stats, fitted from `both` (stats merged with their prices,
+    z columns suffixed "_z"): [a, c] for counting stats (z = a * x + c), [a, b, c] for percentages
+    (z = a * makes + b * attempts + c). Raises if the z-scores aren't on one line."""
+    z = both[f"{col}_z"].to_numpy(float)
+    if col in _ATTEMPTS:
+        att = both[_ATTEMPTS[col]].to_numpy(float)
+        x = np.column_stack([both[col].to_numpy(float) * att, att, np.ones(len(both))])
+    else:
+        x = np.column_stack([both[col].to_numpy(float), np.ones(len(both))])
+    coef, *_ = np.linalg.lstsq(x, z, rcond=None)
+    worst = float(np.abs(x @ coef - z).max())
+    if worst > 1e-6:
+        raise ValueError(f"The {col} z-scores aren't a straight line in the stats (off by {worst:.2g})")
+    return [float(c) for c in coef]
+
+
 def _game_scale(nteams: int) -> dict:
     """How Actual $ turns stats into dollars, as straight lines a single game can go through.
 
@@ -221,26 +241,14 @@ def _game_scale(nteams: int) -> dict:
         prices = shared.pricing_manager.calculate_prices(frame, nteams=nteams, budget=200, use_iterative=True,
                                                          n_sample=nteams * ROSTER_SIZE)
         both = frame.merge(prices, on="Name", suffixes=("", "_z"))
-        cats = {}
-        for col, src in _GAME_Z.items():
-            z = both[f"{col}_z"].to_numpy(float)
-            if isinstance(src, tuple):
-                att = both[{"fg%": "fga/g", "ft%": "fta/g"}[col]].to_numpy(float)
-                x = np.column_stack([both[col].to_numpy(float) * att, att, np.ones(len(both))])
-            else:
-                x = np.column_stack([both[col].to_numpy(float), np.ones(len(both))])
-            coef, *_ = np.linalg.lstsq(x, z, rcond=None)
-            worst = float(np.abs(x @ coef - z).max())
-            if worst > 1e-6:
-                raise ValueError(f"The {col} z-scores aren't a straight line in the stats (off by {worst:.2g})")
-            cats[col] = [float(c) for c in coef]
+        cats = {col: _z_line(both, col) for col in _GAME_Z}
         pool = prices.nlargest(nteams * ROSTER_SIZE, "Total_Z")
         pool_stats = frame[frame["Name"].isin(pool["Name"])]
         _game_scale_cache[key] = {
             "cats": cats, "line": _price_line(prices), "pool_size": len(pool),
             "converged": bool(prices.attrs.get("converged", True)),
             "corr": pool[list(_GAME_Z)].corr().to_numpy().tolist(),
-            "attempts": {"fg%": float(pool_stats["fga/g"].mean()), "ft%": float(pool_stats["fta/g"].mean())}}
+            "attempts": {c: float(pool_stats[a].mean()) for c, a in _ATTEMPTS.items()}}
     return _game_scale_cache[key]
 
 
@@ -976,7 +984,8 @@ def free_agents(league_id: str) -> list[dict]:
 
 def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: int, budget: int,
             league_id: str | None, free_agents_only: bool, projection_weight_games: float | None = None,
-            max_overweight: float = 0.0, per_player_weights: bool = False, span: dict | None = None) -> dict:
+            max_overweight: float = 0.0, per_player_weights: bool = False, span: dict | None = None,
+            team_pct: bool = False, team_pct_team: str | None = None) -> dict:
     """Player prices, with each player's z-score and dollar value per category.
 
     span (stats_source.span_stats) prices on a part of the season (past week, last N games, a date
@@ -986,6 +995,9 @@ def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: in
     are overweighted by how much they correlate with what was punted, scaled by max_overweight.
     A category's dollars are its weighted z times the dollars one unit of total z is worth (the slope
     of price over total z among players above the minimum price), so they can be negative.
+
+    team_pct (needs league_id): FG% / FT% z scaled by one fantasy team's shot volume (team_pct_team, default
+    mine) as well (`_team_pct`), giving each player Team_Price and Team_Diff; the normal prices don't change.
     """
     stats_df = stats_source.pricing_frame(min_games, projection_weight_games, per_player_weights, span)
     punts = punt_categories or []
@@ -1030,8 +1042,15 @@ def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: in
     # What each player has been worth so far on season stats alone (Lineup tab's Season $), for comparison.
     season = season_prices(nteams, budget, punts, max_overweight, span, min_games)
     merged["Season_Price"] = [season.get(_normalize_name(n)) for n in merged["Name"]]
+    team = None
+    if team_pct:
+        if not league_id:
+            raise ValueError("Per team percentage values need a league")
+        team, team_cols = _team_pct(league_id, team_pct_team, stats_df, prices, weights)
+        merged = merged.merge(team_cols, on="Name", how="left")
     merged = merged.sort_values("Price", ascending=False)
     return {
+        "team_pct": team,
         "players": records(merged), "converged": prices.attrs.get("converged"),
         "weights": {c: round(float(w), 3) for c, w in weights.items()}, "dollars_per_z": round(per_z, 2),
         "base_dollars": round(base_dollars, 2),
@@ -1067,6 +1086,64 @@ def _price_line(prices: pd.DataFrame) -> tuple[float, float]:
     above = prices["Price"] > 1
     slope, intercept = np.polyfit(prices.loc[above, "Total_Z"], prices.loc[above, "Price"], 1)
     return float(slope), float(intercept)
+
+
+def team_shooting(league_id: str) -> dict:
+    """Each fantasy team's season so far from its team log (`stattracker.latest_logs`):
+    {day, my_team_id, teams: {team_id: {name, games, "fg%": {pct, att}, "ft%": {pct, att}}}, avg: {"fg%": att, "ft%": att}},
+    att = attempts per game played. Raises ValueError without every team's log or with a team that has no games."""
+    lg = store.load_league(league_id)
+    if not lg or not lg.get("teams"):
+        raise KeyError(f"League {league_id} isn't saved yet")
+    day, logs = stattracker.latest_logs(league_id, list(lg["teams"]))
+    teams = {}
+    for tid, line in logs.items():
+        name = lg["teams"][tid].get("name", tid)
+        if not line.get("GP"):
+            raise ValueError(f"{name}'s team log has no games played yet")
+        teams[tid] = {"name": name, "games": line["GP"]}
+        for col, (made, att) in {"fg%": ("FGM", "FGA"), "ft%": ("FTM", "FTA")}.items():
+            if not line.get(att):
+                raise ValueError(f"{name}'s team log has no {att}")
+            teams[tid][col] = {"pct": line[made] / line[att], "att": line[att] / line["GP"]}
+    avg = {col: float(np.mean([t[col]["att"] for t in teams.values()])) for col in _ATTEMPTS}
+    return {"day": day, "my_team_id": lg.get("my_team_id"), "teams": teams, "avg": avg}
+
+
+def _team_pct(league_id: str, team_id: str | None, stats_df: pd.DataFrame, prices: pd.DataFrame,
+              weights: dict[str, float]) -> tuple[dict, pd.DataFrame]:
+    """FG% / FT% z for one team's shot volume: impact = attempts x (pct - the pool's pct) x (league's mean attempts
+    per game / the team's), on the pool's own line (`_z_line`: z = (impact - pool mean) / pool std), so a team
+    with average volume gets the normal z (the team's own pct isn't used). Total z changes by the weighted z differences, the
+    price by that times the price line's slope (prices at $1 or less are first put on the line: `_extended`).
+    Returns (the team's numbers for the page, {Name, team_z_fg%, team_z_ft%, Team_Price, Team_Diff})."""
+    shooting = team_shooting(league_id)
+    team_id = team_id or shooting["my_team_id"]
+    if team_id not in shooting["teams"]:
+        raise KeyError(f"No team {team_id} in league {league_id}")
+    team = shooting["teams"][team_id]
+    both = stats_df.merge(prices, on="Name", suffixes=("", "_z"))
+    out = both[["Name"]].copy()
+    delta = np.zeros(len(both))
+    cats = {}
+    for col, att_col in _ATTEMPTS.items():
+        a, b, c = _z_line(both, col)  # z = a * pct * att + b * att + c, so the pool's pct is -b / a
+        scale = shooting["avg"][col] / team[col]["att"]
+        att = both[att_col].to_numpy(float)
+        z = a * (both[col].to_numpy(float) + b / a) * att * scale + c
+        out[f"team_z_{col}"] = z.round(2)
+        delta += weights.get(col, 0.0) * (z - both[f"{col}_z"].to_numpy(float))
+        cats[col] = {"pct": round(team[col]["pct"], 4), "att": round(team[col]["att"], 2),
+                     "avg_att": round(shooting["avg"][col], 2), "pool_pct": round(-b / a, 4), "scale": round(scale, 3)}
+    slope, _ = _price_line(prices)
+    extended = _extended(prices)
+    diff = slope * delta
+    out["Team_Diff"] = diff.round(1)
+    out["Team_Price"] = (np.array([extended[_normalize_name(n)] for n in both["Name"]]) + diff).round(1)
+    teams = sorted(({"team_id": t, "name": v["name"]} for t, v in shooting["teams"].items()),
+                   key=lambda t: t["name"].lower())
+    return ({"team_id": team_id, "team": team["name"], "games": team["games"], "day": shooting["day"],
+             "mine": team_id == shooting["my_team_id"], "teams": teams, **cats}, out)
 
 
 # --- per-player projection weights --------------------------------------------

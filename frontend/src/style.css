@@ -217,6 +217,8 @@ table.compact th, table.compact td { padding: 4px 10px; }
 .player { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 img.team-logo { width: 28px; height: 28px; object-fit: contain; flex: none; }
 img.face { width: 60px; height: 44px; object-fit: cover; object-position: top; border-radius: 4px; background: var(--border); flex: none; }
+/* Smaller photos inside the Price trends legend chips, name suggestions and chart tooltip. */
+.chip img.face, .suggest-item img.face, .tip-row img.face { width: 48px; height: 36px; }
 
 /* Watchers: priority arrows, warnings */
 button.tiny { padding: 0 6px; font-size: 12px; line-height: 18px; margin-left: 2px; }
@@ -261,6 +263,7 @@ details.team-pick summary { cursor: pointer; }
 .price-legend .chip { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
 .price-legend .chip button { border: 0; background: none; color: var(--text); padding: 2px 4px 2px 10px; }
 .price-legend .chip .chip-x { padding: 2px 9px 2px 4px; color: var(--muted); }
+.price-legend .chip-main { display: inline-flex; align-items: center; gap: 4px; }
 .price-legend .chip.off .chip-main { opacity: 0.45; text-decoration: line-through; }
 .price-legend i, .chart-tip i, .price-table i { display: inline-block; width: 14px; height: 0; border-top: 3px solid var(--c);
   margin-right: 6px; vertical-align: middle; border-radius: 2px; }

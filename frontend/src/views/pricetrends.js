@@ -2,7 +2,7 @@
 // Pick players by name or a whole fantasy / NBA team; hover for every line's value on a day, click the legend
 // to hide a line, hover it to bring that line forward.
 import { get } from "../api.js";
-import { h, load } from "../dom.js";
+import { h, load, withFace } from "../dom.js";
 import { table } from "../table.js";
 import { zStyle } from "./shared.js";
 
@@ -143,7 +143,7 @@ export async function render(el, ctx) {
     suggest.replaceChildren(...found.map((p) => h("button", {
       type: "button", class: "suggest-item",
       onmousedown: (e) => { e.preventDefault(); pick(p.key); },
-    }, h("span", {}, p.name), h("span", { class: "muted small" }, ` ${p.nba_team}${p.owner ? ` · ${p.owner}` : ""} · ${money(last(p))}`))));
+    }, withFace(p.name), h("span", { class: "muted small" }, ` ${p.nba_team}${p.owner ? ` · ${p.owner}` : ""} · ${money(last(p))}`))));
     suggest.hidden = !found.length;
   }
   function pick(key) {
@@ -234,7 +234,7 @@ export async function render(el, ctx) {
           onclick: () => { if (hidden.has(k)) hidden.delete(k); else hidden.add(k); draw(); },
           onmouseenter: () => setFocus(k), onmouseleave: () => setFocus(null),
           onfocus: () => setFocus(k), onblur: () => setFocus(null) },
-        swatch(k), p.name, h("span", { class: "muted" }, ` ${money(last(p))}`)),
+        swatch(k), withFace(p.name), h("span", { class: "muted" }, ` ${money(last(p))}`)),
         h("button", { type: "button", class: "chip-x", title: `Remove ${p.name}`, "aria-label": `Remove ${p.name}`, onclick: () => remove(k) }, "×"));
       return chip;
     }));
@@ -354,7 +354,7 @@ export async function render(el, ctx) {
         ...rows.map((r) => h("div", { class: `tip-row${r.k === focus ? " focus" : ""}` }, swatch(r.k),
           h("strong", {}, money(r.val)),
           h("span", { class: "muted small" }, r.prev != null ? ` ${signed(r.val - r.prev)}` : ""),
-          h("span", { class: "tip-name" }, r.p.name))));
+          h("span", { class: "tip-name" }, withFace(r.p.name)))));
       tip.hidden = !rows.length;
       const box = wrap.getBoundingClientRect();
       const scale = box.width / W || 1;
@@ -459,7 +459,7 @@ export async function render(el, ctx) {
     const col = (key, label, fmt, title) => ({ key, label, cls: "num", title, render: (r) => fmt(r[key]),
       style: (r) => (r[key] < 0 ? "color: var(--error)" : "") });
     tableBox.replaceChildren(table(rows, [
-      { key: "Name", label: "Player", render: (r) => h("span", { class: "nowrap" }, swatch(r.key), r.Name) },
+      { key: "Name", label: "Player", render: (r) => h("span", { class: "nowrap" }, swatch(r.key), withFace(r.Name)) },
       { key: "Owner" },
       { key: "NBA" },
       col("first", "First day", money, "Actual $ on the first day shown (or his first priced day)"),
