@@ -204,7 +204,7 @@ export async function render(el, { leagueId }) {
         h("button", { class: v === view ? "active" : "", onclick: () => { view = v; setView(v); draw(); } }, label)));
     const kept = PUNTABLE.filter((c) => !punted.has(c));
     const note = view === "dollars"
-      ? `Each category's weighted z × $${res.dollars_per_z} per unit of total z. A player's categories add up to `
+      ? `Each category's weighted z × $${res.dollars_per_z} per z in that category. A player's categories add up to `
         + `his price ${res.base_dollars >= 0 ? "minus" : "plus"} $${Math.abs(res.base_dollars).toFixed(2)}, the same for everyone above $1.`
         + (punted.size ? ` Weights: ${kept.map((c) => `${c} ${(100 * res.weights[c]).toFixed(1)}%`).join(", ")}.` : "")
       : view === "z"

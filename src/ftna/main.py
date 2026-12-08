@@ -112,6 +112,7 @@ class WatcherBody(BaseModel):
     also: list[WatchCondition] = []  # more conditions, each joined to the one before by "and" / "or"
     every_min: float = 2
     permanent: str = ""  # made from a permanent watcher (Set lineups): its id; "new" = one being set up (for the ⓘ)
+    replaces: str = ""  # an edit: the id of the watcher (still watching) this one replaces
 
 
 class WatchPage(BaseModel):
@@ -505,6 +506,25 @@ class PuntBody(BaseModel):
 def post_punts(league_id: str, body: PuntBody):
     """My team's punted categories in this league (Set lineups' punt price)."""
     return store.set_punts(league_id, [c for c in body.categories if c in services.PUNTABLE])
+
+
+class TeamPuntBody(BaseModel):
+    team_id: str
+    categories: list[str] | None = None  # None = not set (Punt fit finds them); [] = punts nothing
+
+
+@app.post("/api/league/{league_id}/team-punts")
+def post_team_punts(league_id: str, body: TeamPuntBody):
+    """A team's punts set by hand (Trade page): used for its Punt $ and Punt fit. My team's are Set lineups' punt."""
+    league = store.load_league(league_id) or {}
+    if body.team_id not in league.get("teams", {}):
+        raise KeyError(f"No team {body.team_id} in this league")
+    bad = [c for c in body.categories or [] if c not in services.PUNTABLE]
+    if bad:
+        raise ValueError(f"Not a category: {', '.join(bad)}")
+    if body.team_id == league.get("my_team_id"):
+        return store.set_punts(league_id, body.categories or [])
+    return store.set_team_punts(league_id, body.team_id, body.categories)
 
 
 @app.get("/api/league/{league_id}/matchup")

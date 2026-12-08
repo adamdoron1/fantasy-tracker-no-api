@@ -1238,3 +1238,44 @@ def test_a_permanent_watchers_scenarios_say_each_day_acts_until_that_days_game(t
     assert w["scenarios"][0].endswith("Each day's acts until that day's NYK game starts (2026-11-25's, the one below: "
                                       "19:00 ET). The times below are for that day.")
     assert "If Josh Hart is ruled out → it moves Jalen Brunson into any open spot." in w["scenarios"]
+
+
+# --- editing a watcher (Set lineups' "edit") -------------------------------------------------------
+
+def test_editing_a_watcher_replaces_it_in_its_place_without_clashing_with_itself():
+    watch.add(body())  # Brunson into PG if Tatum is out
+    watch.add(body(player_id="6021", player_name="Mikal Bridges", slot="ANY"))
+    first = watch.watchers()[0]
+    edit = body(slot="SG", trigger_name="Jaylen Brown", replaces=first["id"])
+    assert watch.check(edit)["conflicts"] == []  # moving Brunson elsewhere doesn't clash with his old watcher
+    watch.add(edit)
+    ws = sorted(watch.watchers(), key=lambda w: w["priority"])
+    assert [(w["player_name"], w["slot"], w["priority"]) for w in ws] == [("Jalen Brunson", "SG", 1), ("Mikal Bridges", "ANY", 2)]
+    assert first["id"] not in {w["id"] for w in ws} and "replaces" not in ws[0]
+    assert ws[0]["trigger_name"] == "Jaylen Brown" and "edited" in ws[0]["log"][0]
+
+
+def test_a_watcher_that_already_acted_cant_be_edited():
+    watch._load().append(stored("d1", "done", 1))
+    with pytest.raises(ValueError, match="can't be edited"):
+        watch.add(body(slot="SG", replaces="d1"))
+    with pytest.raises(KeyError):
+        watch.add(body(replaces="gone"))
+    assert [w["id"] for w in watch.watchers()] == ["d1"]
+
+
+def test_editing_a_permanent_watcher_keeps_its_id_and_remakes_only_a_waiting_day(teams: dict[str, str]):
+    [t] = watch.add_permanent(LEAGUE, perm())
+    watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup())
+    starts = [{"trigger_name": "Josh Hart", "trigger_team": "NYK", "trigger": "not_starting"}]
+    [t2] = watch.add_permanent(LEAGUE, perm(conditions=starts, slot="BN"))
+    assert t2["id"] == t["id"] and t2["slot"] == "BN"
+    assert watch.watchers() == []  # today's, still waiting, went with the old conditions...
+    watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup())
+    [w] = watch.watchers()  # ...and is made again from the new ones
+    assert (w["permanent"], w["slot"], w["trigger"]) == (t["id"], "BN", "not_starting")
+    w_saved = watch._load()[0]
+    w_saved["state"] = "done"  # it acted today: a change doesn't make a second one today
+    watch.add_permanent(LEAGUE, perm())
+    watch.sync_permanent(LEAGUE, TEAM, TODAY, lineup())
+    assert [x["state"] for x in watch.watchers()] == ["done"]

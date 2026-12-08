@@ -58,12 +58,12 @@ export async function render(el, { leagueId }) {
         h("button", { onclick: analyze }, "Analyze pickup"))),
     result,
     h("h3", {}, "Best free agents"),
-    h("p", { class: "muted small" }, "Players in the box score data who aren't on any roster in this league, by total z-score. Click a row to add."),
+    h("p", { class: "muted small" }, "Players in the box score data who aren't on any roster in this league, by mean z (the mean of the categories' z-scores). Click a row to add."),
     table(
       freeAgents.slice(0, 100),
       [
         { key: "name", label: "Player", player: true },
-        { key: "z", label: "Total z", fmt: "dec2", cls: "num" },
+        { key: "z", label: "Mean z", fmt: "dec2", cls: "num" },
         { key: "games", label: "GP", fmt: "int", cls: "num" },
         { key: "status", label: "Status" },
       ],

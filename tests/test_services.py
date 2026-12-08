@@ -247,7 +247,7 @@ def test_team_z_is_games_weighted_and_skips_ignored_and_unknown_players(pool: No
     assert mine["mean_z"]["PTS"] == pytest.approx(expected, abs=0.006)
     plain = (round(z.loc[key(0), "p/g"], 2) + round(z.loc[key(50), "p/g"], 2)) / 2  # every player alike
     assert mine["plain_z"]["PTS"] == pytest.approx(plain, abs=0.006)
-    assert mine["plain_total"] == pytest.approx(sum(mine["plain_z"].values()), abs=0.02)
+    assert mine["plain_total"] == pytest.approx(sum(mine["plain_z"].values()) / 9, abs=0.01)
     assert (mine["rated"], mine["roster_size"]) == (2, 3)
     assert next(p for p in mine["players"] if p["name"] == "Nobody Known")["z"] is None
     other = next(t for t in out["teams"] if not t["mine"])
@@ -278,6 +278,10 @@ def test_team_prices_give_actual_and_my_punt_price(pool: None):
     assert not theirs["mine"] and theirs["punts"] == []
     assert "punt" not in theirs["players"][0]
     assert theirs["players"][0]["actual"] == actual[key(5)]
+    store.set_team_punts("L1", "2", ["b/g"])
+    theirs = services.team_prices("L1", "Team L1-2")
+    assert theirs["punts"] == ["b/g"]
+    assert theirs["players"][0]["punt"] == services.lineup_prices(2, ["b/g"], actual=True)[key(5)]
     with pytest.raises(KeyError):
         services.team_prices("L1", "No Such Team")
 
@@ -298,6 +302,12 @@ def test_roster_values_sum_blend_prices_by_sign_and_my_punt(pool: None):
     assert values["Team L1-2"]["value"] == pytest.approx(by_name[pname(1)] + by_name[pname(2)], abs=0.05)
     assert values["Team L1-2"]["value_neg"] == pytest.approx(by_name[neg2], abs=0.05)
     assert "punt_value" not in values["Team L1-2"]
+    store.set_team_punts("L1", "2", ["fg%", "b/g"])  # another team's punts set by hand
+    punt2 = services.lineup_prices(2, ["fg%", "b/g"])
+    values = services.roster_values("L1")
+    assert values["Team L1-2"]["punts"] == ["FG%", "BLK"] and values["Team L1-1"]["punts"] == ["TO"]
+    assert values["Team L1-2"]["punt_value"] == pytest.approx(
+        sum(punt2[k] for k in (key(1), _normalize_name(neg2), key(2)) if punt2[k] > 0), abs=0.05)
 
 
 # --- rare free agents ------------------------------------------------------------------
@@ -403,7 +413,7 @@ def test_game_log_z_matches_season_z_for_a_one_game_player(pool: None):
     (game,) = services.game_log(_normalize_name("Solo Player"), None)["games"]
     for col, z in game["z"].items():
         assert z == pytest.approx(season[col], abs=0.006)
-    assert game["Z"] == pytest.approx(season["Total_Z"], abs=0.006)
+    assert game["Z"] == pytest.approx(season["Total_Z"] / 9, abs=0.006)
     assert game["price"] == pytest.approx(services.season_prices(12)["solo player"], abs=0.11)
 
 
@@ -539,6 +549,26 @@ def test_punt_fit_counts_a_team_last_per_game_by_a_clear_gap(pool: None, monkeyp
     assert out["teams"][0]["punts"][0]["last"] == {"value": 10.0, "next": 22.0, "gap_sd": round(12 / np.std([22, 23, 24, 25]), 2)}
     assert services.punt_fit("L1", gap_sd=20, low_z=-99)["teams"] == []
 
+
+def test_punt_fit_uses_punts_set_by_hand_over_the_rules(pool: None, monkeypatch: pytest.MonkeyPatch):
+    save_league("L1", {str(i): [pname(i)] for i in range(1, 6)})
+    teams = [{"Team": f"Team L1-{i}", "PTS": 20.0 + i} for i in range(1, 6)]
+    teams[1]["PTS"] = 10.0  # team 2 is found punting points
+    monkeypatch.setattr(services, "standings", lambda *a, **k: {"teams": teams, "categories": ["PTS"]})
+    store.set_team_punts("L1", "2", ["ft%"])  # ...but is set to punt FT% instead
+    store.set_team_punts("L1", "3", [])  # punts nothing
+    store.set_punts("L1", ["to/g"])  # my team (1): Set lineups' punt
+    out = services.punt_fit("L1", low_z=-99)
+    got = {t["team"]: ([p["cat"] for p in t["punts"]], t["set"]) for t in out["teams"]}
+    assert got == {"Team L1-1": (["to/g"], True), "Team L1-2": (["ft%"], True)}
+    every = {t["team_id"]: (t["set"], t["found"]) for t in out["every_team"]}
+    assert every["1"] == (["to/g"], []) and every["2"] == (["ft%"], ["p/g"]) and every["3"] == ([], [])
+    assert every["4"] == (None, [])
+    (two,) = [t for t in out["teams"] if t["team_id"] == "2"]
+    actual = services.cached_lineup_prices(5, [], actual=True)
+    punt = services.cached_lineup_prices(5, ["ft%"], actual=True)
+    assert two["players"][0]["gain"] == round(punt[key(2)] - actual[key(2)], 1)
+
 # --- roster-if-starting watchers ------------------------------------------------------------
 
 def test_ris_watchers_move_in_reserved_and_bench_if_not_starting():
@@ -654,6 +684,7 @@ def test_price_math_single_events(pool: None):
     assert three["full_z"] == pytest.approx(3 * pts + cats["3/g"]["per_unit_z"] + ev["FG made"]["own_z"])
     assert ev["FT made"]["full_z"] == pytest.approx(pts + ev["FT made"]["own_z"])
     assert three["full_price"] == pytest.approx(out["dollars_per_z"] * three["full_z"])
+    assert three["full_price"] == pytest.approx(out["dollars_per_mean_z"] * three["full_mean_z"])
 
 
 def test_price_math_follows_league_size(pool: None):
@@ -671,8 +702,8 @@ def test_price_math_game_of_zeros_is_each_categorys_minus_mean_over_std(pool: No
     assert zero["z"]["to/g"] == pytest.approx(cats["to/g"]["mean"] / cats["to/g"]["std"]) and zero["z"]["to/g"] > 0
     assert zero["z"]["fg%"] == pytest.approx(0, abs=1e-9) and zero["z"]["ft%"] == pytest.approx(0, abs=1e-9)
     slope, intercept = services._game_scale(12)["line"]
-    assert zero["Z"] == pytest.approx(sum(zero["z"].values()))
-    assert zero["price"] == pytest.approx(slope * zero["Z"] + intercept)
+    assert zero["Z"] == pytest.approx(sum(zero["z"].values()) / 9)
+    assert zero["price"] == pytest.approx(slope * 9 * zero["Z"] + intercept)
 
 
 def test_held_for_watchers_keeps_players_waiting_to_be_moved_in():

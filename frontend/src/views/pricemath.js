@@ -14,7 +14,7 @@ export async function render(el, ctx) {
   const data = await load(el, () => get(`/api/price-math${ctx.leagueId ? `?league_id=${ctx.leagueId}` : ""}`));
   if (!data) return;
   const L = data.labels;
-  const perZ = data.dollars_per_z;
+  const perZ = data.dollars_per_mean_z;
 
   const cats = table(data.categories, [
     { key: "label", label: "Category", cls: "strong" },
@@ -34,10 +34,10 @@ export async function render(el, ctx) {
   const breakdown = (parts) => Object.entries(parts).map(([k, z]) => `${L[k]} ${signed(z)}`).join(", ");
   const events = table(data.events, [
     { key: "event", label: "Event", cls: "strong" },
-    { key: "own_z", label: "z (its category)", cls: "num", render: (e) => signed(e.own_z, 3), style: (e) => zStyle(e.own_z),
+    { key: "own_z", label: "Mean z (its category)", cls: "num", render: (e) => signed(e.own_z / 9, 3), style: (e) => zStyle(e.own_z),
       title: "Only the category it belongs to (a 3 without its points and its made FG)" },
     { key: "own_price", label: "$", cls: "num", render: (e) => money(e.own_price) },
-    { key: "full_z", label: "z (all it adds)", cls: "num", render: (e) => signed(e.full_z, 3), style: (e) => zStyle(e.full_z),
+    { key: "full_mean_z", label: "Mean z (all it adds)", cls: "num", render: (e) => signed(e.full_mean_z, 3), style: (e) => zStyle(9 * e.full_mean_z),
       title: "With what comes along: a made 3 is also 3 points and a made FG; a made FT is also a point" },
     { key: "full_price", label: "$", cls: "num strong", render: (e) => money(e.full_price) },
     { key: "full", label: "Made of", render: (e) => breakdown(e.full) },
@@ -53,9 +53,9 @@ export async function render(el, ctx) {
     h("div", { class: "view-head" }, h("h2", {}, "Price math")),
     h("p", { class: "muted small" }, `How Actual $ is calculated (season stats only, no projection, no punt, ${data.nteams} teams). `
       + `Each category's z = (per-game stat - mean) / std, where the mean and std are the pool's: the top ${data.pool_size} players `
-      + `(${data.nteams} teams x 13) by total z, found by repeating until the pool stops changing. Turnovers count negative. `
+      + `(${data.nteams} teams x 13) by mean z (the mean of the categories' z), found by repeating until the pool stops changing. Turnovers count negative. `
       + `FG% and FT% use impact = (player % - pool %) x attempts per game, i.e. makes above the pool's %. `
-      + `Prices are linear in total z: $${perZ.toFixed(2)} per z.`),
+      + `Prices are linear in mean z: $${perZ.toFixed(2)} per unit of mean z.`),
     ...(data.converged ? [] : [h("p", { class: "warn small" }, "The pool didn't settle within 10 rounds; "
       + "the correlations below are over the last round's top players, a few may differ from the pool the means come from.")]),
     h("div", { class: "card" }, h("h3", {}, "Mean and std per category"), cats),
@@ -67,12 +67,12 @@ export async function render(el, ctx) {
         { key: "label", label: "" },
         ...Object.keys(data.zero_game.z).map((k) => ({ key: k, label: L[k], cls: "num",
           render: (r) => signed(r[k]), style: (r) => zStyle(r[k]) })),
-        { key: "Z", label: "Total z", cls: "num strong", render: (r) => signed(r.Z) },
+        { key: "Z", label: "Mean z", cls: "num strong", render: (r) => signed(r.Z) },
         { key: "price", label: "$", cls: "num strong", render: (r) => money(r.price),
-          title: "Total z on Actual $'s line: $ per z x total z + the line's intercept" },
+          title: "Mean z on Actual $'s line: $ per mean z x mean z + the line's intercept" },
       ])),
     h("div", { class: "card" }, h("h3", {}, "What a single event is worth"),
-      h("p", { class: "muted small" }, "The z and $ one event adds to a game's line (the game log's scale: a game's $ is what a "
+      h("p", { class: "muted small" }, "The mean z and $ one event adds to a game's line (one category's z is 1/9 of a unit of mean z; the game log's scale: a game's $ is what a "
         + "season of games like it would be worth). Over a season it's spread over his games: one more assist in one of 60 games "
         + "moves his season by 1/60 of it. A made FG/FT counts against the pool %, so a make is worth (1 - pool %) and a miss "
         + "-pool % makes above it, divided by the std."),

@@ -101,7 +101,7 @@ export async function render(el, { leagueId }) {
       rows,
       [
         { key: "name", label: "Team" },
-        { key: "sum", label: "Sum", fmt: fmtZ, cls: "num strong" },
+        { key: "sum", label: "Mean z", fmt: fmtZ, cls: "num strong", title: "The mean of the categories' z" },
         ...zColumns(),
         { key: "rated", label: "Counted", cls: "num", render: (t) => `${t.rated} / ${t.roster_size}` },
       ],

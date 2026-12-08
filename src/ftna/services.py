@@ -118,21 +118,22 @@ def standings(league_id: str, per_game: bool = False) -> dict:
     values = roster_values(league_id)
     for key in ("value", "value_neg", "punt_value", "punt_value_neg"):
         df[key] = [values.get(t, {}).get(key) for t in df["Team"]]
+    df["punts"] = [values.get(t, {}).get("punts") for t in df["Team"]]
     return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap,
             "points_source": source, "per_game": per_game, "punts": values.get("", {}).get("punts", [])}
 
 
 def roster_values(league_id: str) -> dict[str, dict]:
     """{team name: {value, value_neg}}: each roster's Set-lineups prices (services.lineup_prices) summed,
-    positive and negative apart; my team also gets punt_value / punt_value_neg under my saved punt.
-    Key "" holds {"punts"}. Empty without stats."""
+    positive and negative apart; a team whose punts are set (mine on Set lineups, others on the Trade page:
+    `set_punts`) also gets punts / punt_value / punt_value_neg under them. Key "" holds {"punts"} (mine). Empty without stats."""
     data = _load_league(league_id) or {}
     teams = data.get("teams", {})
     nteams = len(teams) or 12
-    punts = [c for c in store.load_punts().get(league_id, []) if c in PUNTABLE]
+    by_team = set_punts(league_id, data)
     try:
         price = cached_lineup_prices(nteams, [])
-        punt_price = cached_lineup_prices(nteams, punts) if punts else {}
+        punt_price = {tid: cached_lineup_prices(nteams, p) for tid, p in by_team.items() if p}
     except Exception:  # no stats yet
         return {}
 
@@ -140,13 +141,27 @@ def roster_values(league_id: str) -> dict[str, dict]:
         found = [prices[k] for k in (_normalize_name(p["name"]) for p in roster) if k in prices]
         return round(sum(v for v in found if v > 0), 1), round(sum(v for v in found if v < 0), 1)
 
-    out: dict[str, dict] = {"": {"punts": punts}}
+    out: dict[str, dict] = {"": {"punts": by_team.get(data.get("my_team_id"), [])}}
     for tid, t in teams.items():
         roster = t.get("roster", [])
         plus, minus = split(roster, price)
         out[t.get("name", tid)] = {"value": plus, "value_neg": minus}
-        if punts and tid == data.get("my_team_id"):
-            out[t.get("name", tid)].update(zip(("punt_value", "punt_value_neg"), split(roster, punt_price)))
+        if tid in punt_price:
+            out[t.get("name", tid)].update(zip(("punt_value", "punt_value_neg"), split(roster, punt_price[tid])),
+                                           punts=[_CAT_LABEL[c] for c in by_team[tid]])
+    return out
+
+
+def set_punts(league_id: str, data: dict | None = None) -> dict[str, list[str]]:
+    """{team_id: [pricing columns]} for teams whose punts were set by hand: mine = Set lineups' punt (none saved =
+    not set), others = the Trade page's (`store.team_punts`; [] = punts nothing). Teams not set are left out."""
+    data = data if data is not None else (_load_league(league_id) or {})
+    teams = data.get("teams", {})
+    out = {tid: [c for c in cats if c in PUNTABLE] for tid, cats in store.load_team_punts().get(league_id, {}).items()
+           if tid in teams and tid != data.get("my_team_id")}
+    mine = [c for c in store.load_punts().get(league_id, []) if c in PUNTABLE]
+    if mine and data.get("my_team_id") in teams:
+        out[data["my_team_id"]] = mine
     return out
 
 
@@ -230,8 +245,9 @@ def _game_scale(nteams: int) -> dict:
 
 
 def game_log(player_key: str, league_id: str | None) -> dict:
-    """Price trends tab: one player's games, each with its z per category, total z, and $ (what a season
-    of games like it would be worth, on Actual $'s scale: _game_scale)."""
+    """Price trends tab: one player's games, each with its z per category, mean z (Z: the categories' mean), and $
+    (what a season of games like it would be worth, on Actual $'s scale: _game_scale). dollars_per_z is per unit of
+    mean z."""
     lg = _load_league(league_id) if league_id else None
     nteams = len((lg or {}).get("teams", {})) or 12
     games = stats_source._all_games()
@@ -249,9 +265,9 @@ def game_log(player_key: str, league_id: str | None) -> dict:
         total = sum(z.values())
         rows.append({"date": g["game_date"], "MIN": round(float(g["min"]), 1),
                      **{k: int(g[k]) for k in ("PTS", "REB", "AST", "STL", "BLK", "3PM", "TO", "FGM", "FGA", "FTM", "FTA")},
-                     "z": {k: round(float(v), 2) for k, v in z.items()}, "Z": round(float(total), 2),
+                     "z": {k: round(float(v), 2) for k, v in z.items()}, "Z": round(float(total) / len(z), 2),
                      "price": round(float(slope * total + intercept), 1)})
-    return {"name": mine["name"].iloc[0], "nteams": nteams, "dollars_per_z": round(float(slope), 2),
+    return {"name": mine["name"].iloc[0], "nteams": nteams, "dollars_per_z": round(float(slope) * len(_GAME_Z), 2),
             "average": round(sum(r["price"] for r in rows) / len(rows), 1), "games": rows}
 
 
@@ -264,7 +280,8 @@ def price_math(league_id: str | None) -> dict:
     _game_scale's exact lines: z = (x - mean) / std, so the coefficient of x is 1 / std; for percentages
     z = (makes - pool% * attempts - mean) / std), the correlation of the pool's z-scores between categories,
     and the z and $ that one event adds to a game's line (the game log's scale), alone and with what it brings
-    along (a made 3 is also 3 points and a made FG)."""
+    along (a made 3 is also 3 points and a made FG). Sums over categories are given as means (mean z: zero_game's Z and
+    the events' full_mean_z); dollars_per_z is per unit of one category's z, dollars_per_mean_z per unit of mean z."""
     lg = _load_league(league_id) if league_id else None
     nteams = len((lg or {}).get("teams", {})) or 12
     scale = _game_scale(nteams)
@@ -284,6 +301,7 @@ def price_math(league_id: str | None) -> dict:
 
     def event(name: str, own: dict[str, float], full: dict[str, float]) -> dict:
         return {"event": name, "own": own, "own_z": sum(own.values()), "full": full, "full_z": sum(full.values()),
+                "full_mean_z": sum(full.values()) / len(cats),
                 "own_price": slope * sum(own.values()), "full_price": slope * sum(full.values())}
 
     events = [
@@ -301,10 +319,10 @@ def price_math(league_id: str | None) -> dict:
     ]
     # A game of zeros (0 points, ..., 0/0 FG and FT): each category's z is its line's constant term.
     zero = {col: c[-1] for col, c in cats.items()}
-    zero_game = {"z": zero, "Z": sum(zero.values()), "price": slope * sum(zero.values()) + intercept}
+    zero_game = {"z": zero, "Z": sum(zero.values()) / len(zero), "price": slope * sum(zero.values()) + intercept}
     labels = [_CAT_LABEL[c] for c in _GAME_Z]
     return {"nteams": nteams, "zero_game": zero_game, "pool_size": scale["pool_size"], "converged": scale["converged"],
-            "dollars_per_z": slope, "categories": categories, "events": events,
+            "dollars_per_z": slope, "dollars_per_mean_z": slope * len(cats), "categories": categories, "events": events,
             "labels": dict(zip(_GAME_Z, labels)), "corr": {"labels": labels, "matrix": scale["corr"]}}
 
 
@@ -510,7 +528,7 @@ def availability() -> dict:
 
 def team_prices(league_id: str, team: str) -> dict:
     """One team's roster priced, for the Standings tab's breakdown: Actual $ per player (the Set lineups
-    scale, extended below $1), and for my team Punt $ (Actual $ under my saved punt)."""
+    scale, extended below $1), and Punt $ (Actual $ under the team's punts) when they're set (`set_punts`)."""
     data = _load_league(league_id) or {}
     teams = data.get("teams", {})
     tid, t = next(((i, x) for i, x in teams.items() if x.get("name") == team), (None, None))
@@ -518,7 +536,7 @@ def team_prices(league_id: str, team: str) -> dict:
         raise KeyError(f"No team {team}")
     nteams = len(teams) or 12
     mine = tid == data.get("my_team_id")
-    punts = [c for c in store.load_punts().get(league_id, []) if c in PUNTABLE] if mine else []
+    punts = set_punts(league_id, data).get(tid, [])
     actual = cached_lineup_prices(nteams, [], actual=True)
     punt = cached_lineup_prices(nteams, punts, actual=True) if punts else {}
     players = []
@@ -540,8 +558,9 @@ def punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6) -> dict:
 
     A team punts a category when it is last per game in the standings, ahead of the next team by at least gap_sd
     standard deviations of the other teams' values (fewest is last; for TO the most), or when its roster's plain mean
-    z there (Team z) is low_z or less. Each player is then priced under his team's punts (Actual $ with those
-    categories left out): one whose punt $ isn't above his Actual $ doesn't fit."""
+    z there (Team z) is low_z or less. A team whose punts were set by hand (`set_punts`) uses those instead. Each player
+    is then priced under his team's punts (Actual $ with those categories left out): one whose punt $ isn't above his
+    Actual $ doesn't fit. every_team: each team's set punts (None = not set) and the ones found, for the editor."""
     data = _load_league(league_id)
     if data is None:
         raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
@@ -569,10 +588,14 @@ def punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6) -> dict:
             if z is not None and z <= low_z:
                 found.setdefault(t["name"], {}).setdefault(col, {"cat": col, "label": _CAT_LABEL[col], "last": None})
     mean_z = {t["name"]: {col: t["plain_z"].get(label) for label, col in Z_CATS} for t in tz["teams"]}
+    by_hand = set_punts(league_id, data)
     actual = cached_lineup_prices(nteams, [], actual=True)
     out = []
     for tid, team in data.get("teams", {}).items():
-        punts = list(found.get(team.get("name"), {}).values())
+        if tid in by_hand:  # set by hand: replaces what was found
+            punts = [{"cat": c, "label": _CAT_LABEL[c], "last": None} for c in by_hand[tid]]
+        else:
+            punts = list(found.get(team.get("name"), {}).values())
         if not punts:
             continue
         for pt in punts:
@@ -586,9 +609,14 @@ def punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6) -> dict:
             gain = round(punt[key] - actual[key], 1)
             players.append({"name": p["name"], "actual": actual[key], "punt": punt[key], "gain": gain, "fits": gain > 0})
         players.sort(key=lambda r: r["gain"])
-        out.append({"team": team["name"], "mine": tid == data.get("my_team_id"), "punts": punts, "players": players})
+        out.append({"team": team["name"], "team_id": tid, "mine": tid == data.get("my_team_id"), "set": tid in by_hand,
+                    "punts": punts, "players": players})
     out.sort(key=lambda t: (not t["mine"], t["team"].lower()))
-    return {"gap_sd": gap_sd, "low_z": low_z, "standings": bool(st["teams"]), "teams": out}
+    every = [{"team_id": tid, "team": t["name"], "mine": tid == data.get("my_team_id"), "set": by_hand.get(tid),
+              "found": [c for c in _CAT_LABEL if c in found.get(t["name"], {})]} for tid, t in data.get("teams", {}).items()]
+    every.sort(key=lambda t: (not t["mine"], t["team"].lower()))
+    return {"gap_sd": gap_sd, "low_z": low_z, "standings": bool(st["teams"]), "teams": out, "every_team": every,
+            "categories": [{"cat": c, "label": l} for c, l in _CAT_LABEL.items()]}
 
 
 def standings_history(league_id: str) -> dict:
@@ -871,7 +899,8 @@ def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_play
 
 
 def _z_lookup(stats_df: pd.DataFrame) -> dict[str, float]:
-    """Total z-score per normalized name, same inputs as compute_player_data."""
+    """Total z-score (summed over the 9 categories) per normalized name, same inputs as compute_player_data.
+    Shown as the mean (/ len(Z_CATS)); the sum is kept for planning, where only the order and RESERVE_Z count."""
     du = pd.DataFrame({
         "Name": stats_df["player_name"], "g": stats_df["games_played"],
         "p/g": stats_df["points"], "3/g": stats_df["three_ptm"], "r/g": stats_df["rebounds"],
@@ -903,7 +932,7 @@ def free_agents(league_id: str) -> list[dict]:
         if norm in owners:
             continue
         out.append({
-            "name": r.player_name, "games": int(r.games_played), "z": round(z.get(norm, 0.0), 2),
+            "name": r.player_name, "games": int(r.games_played), "z": round(z.get(norm, 0.0) / len(Z_CATS), 2),
             "status": injuries.get(norm) or "",
         })
     return sorted(out, key=lambda p: -p["z"])
@@ -1210,7 +1239,8 @@ def _player_z(num_teams: int) -> pd.DataFrame:
 
 def team_z(league_id: str, ignore: list[str]) -> dict:
     """Mean z per category for every team, leaving out ignored players: weighted by games played
-    (mean_z, total) and plain, every counted player alike (plain_z, plain_total).
+    (mean_z, total) and plain, every counted player alike (plain_z, plain_total). total / plain_total: the mean over
+    the categories (mean z).
 
     Players without stats are skipped rather than counted as zero, which would
     drag every category toward the league mean.
@@ -1248,9 +1278,9 @@ def team_z(league_id: str, ignore: list[str]) -> dict:
             "name": team.get("name", team_id),
             "mine": team_id == data.get("my_team_id"),
             "mean_z": mean,
-            "total": round(sum(values), 2) if values else None,
+            "total": round(sum(values) / len(values), 2) if values else None,
             "plain_z": plain,
-            "plain_total": round(sum(plain_values), 2) if plain_values else None,
+            "plain_total": round(sum(plain_values) / len(plain_values), 2) if plain_values else None,
             "rated": len(counted),
             "roster_size": len(players),
             "players": players,
@@ -1461,7 +1491,7 @@ def balance_plans(date: str | None) -> dict:
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
                                                     "trigger", "trigger_name", "trigger_team", "also", "state", "auto",
-                                                    "permanent")}
+                                                    "permanent", "every_min")}
                              for w in watch.for_lineup(lg["league_id"], date)]
         entry["permanent"] = watch.permanent(lg["league_id"])
         entry["empty"] = read["form"].get("empty", [])
@@ -1472,7 +1502,7 @@ def balance_plans(date: str | None) -> dict:
             entry["players"].append(
                 {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr", "ris",
                                    "nba_team")}
-                | {"options": p.get("options") or [], "z": round(p["z"], 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
+                | {"options": p.get("options") or [], "z": round(p["z"] / len(Z_CATS), 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
                    "price": price.get(key), "punt_price": punt_price.get(key) if punts else None,
                    "ease": lineup_ease.get(p["player_id"])})
         if h2h:

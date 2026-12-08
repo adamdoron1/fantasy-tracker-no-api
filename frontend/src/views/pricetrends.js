@@ -498,7 +498,7 @@ export async function render(el, ctx) {
     logBox.replaceChildren(
       h("div", { class: "controls" }, h("h3", {}, "Game log"), choose),
       h("p", { class: "muted small" }, `Each game's $ is his z-scores in that game on Actual $'s scale (${log.nteams} teams, `
-        + `$${log.dollars_per_z} per unit of z): what a season of games just like it would be worth. His ${log.games.length} `
+        + `$${log.dollars_per_z} per unit of mean z): what a season of games just like it would be worth. His ${log.games.length} `
         + `games average ${money(log.average)}, his Actual $. Cells are shaded by the game's z in that category; `
         + "click a player in the table above to see his games."),
       table(rows, [
@@ -508,7 +508,7 @@ export async function render(el, ctx) {
           title: `Shaded by the game's ${label} z (hover a cell for it)`,
           style: (g) => zStyle(g.z[z] / 2),
           render: (g) => h("span", { class: "nowrap", title: `z ${g.z[z].toFixed(2)}` }, String(text(g))) })),
-        { key: "Z", label: "Total z", cls: "num", fmt: "dec2", style: (g) => zStyle(g.Z / 8) },
+        { key: "Z", label: "Mean z", cls: "num", fmt: "dec2", style: (g) => zStyle(g.Z), title: "The mean of the game's category z-scores" },
         { key: "price", label: "$", cls: "num strong", render: (g) => money(g.price),
           style: (g) => (g.price < 0 ? "color: var(--error)" : "") },
       ]),

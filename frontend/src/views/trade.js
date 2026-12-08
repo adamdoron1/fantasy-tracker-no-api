@@ -227,20 +227,61 @@ export async function render(el, { leagueId }) {
   const money = (v) => (v == null ? "" : `${v < 0 ? "-" : ""}$${Math.abs(v).toFixed(1)}`);
   const puntText = (pt) => {
     const z = pt.mean_z == null ? "" : `mean z ${pt.mean_z > 0 ? "+" : ""}${pt.mean_z.toFixed(2)}`;
-    if (!pt.last) return `${pt.label} (${z})`;
+    if (!pt.last) return z ? `${pt.label} (${z})` : pt.label;
     const v = (x) => (pt.cat.endsWith("%") ? x.toFixed(3) : x.toFixed(2));
     return `${pt.label} (last: ${v(pt.last.value)} vs next ${v(pt.last.next)}, ${pt.last.gap_sd.toFixed(1)} sd${z ? `; ${z}` : ""})`;
   };
+  // Each team's punts by hand: "found" = the rules below decide; "set" = these categories ([] = punts nothing).
+  // My team's are Set lineups' punt (the same setting), and with none ticked the rules decide.
+  const puntEditor = h("div");
+  async function savePunts(t, categories) {
+    try {
+      await post(`/api/league/${leagueId}/team-punts`, { team_id: t.team_id, categories });
+    } catch (e) {
+      return puntEditor.append(message(e.message, "error"));
+    }
+    findFit();
+  }
+  function drawEditor(res) {
+    const labels = res.categories;
+    const name = (c) => labels.find((x) => x.cat === c)?.label ?? c;
+    const rows = res.every_team.map((t) => {
+      const byHand = t.set != null;
+      const mode = h("select", { onchange: () => savePunts(t, mode.value === "set" ? (t.set ?? []) : null) },
+        h("option", { value: "found" }, "found by the rules"), h("option", { value: "set" }, "set by hand"));
+      mode.value = byHand ? "set" : "found";
+      const boxes = labels.map(({ cat, label }) => h("label", { class: "inline" },
+        h("input", { type: "checkbox", checked: byHand ? t.set.includes(cat) : t.found.includes(cat), disabled: !byHand,
+          onchange: (e) => savePunts(t, labels.map((x) => x.cat).filter((c) =>
+            (c === cat ? e.target.checked : t.set.includes(c)))) }), label));
+      return h("tr", { class: t.mine ? "mine" : "" },
+        h("td", { class: "strong" }, t.mine ? `${t.team} (my team)` : t.team),
+        h("td", {}, t.mine ? h("span", { class: "muted small" }, byHand ? "set (Set lineups' punt)" : "found by the rules")
+          : mode,
+          t.mine && !byHand ? h("button", { class: "link", title: "Tick categories to set your punt (the same as Set lineups' punt)",
+            onclick: () => { t.set = []; drawEditor(res); } }, " set…") : null),
+        h("td", {}, (t.mine && t.set == null) ? h("span", { class: "muted small" },
+          t.found.length ? `found: ${t.found.map(name).join(", ")}` : "nothing found")
+          : h("span", { class: "inline" }, boxes)));
+    });
+    puntEditor.replaceChildren(h("details", { class: "card", open: res.every_team.some((t) => t.set != null) || undefined },
+      h("summary", {}, "Each team's punts (set by hand or found by the rules)"),
+      h("p", { class: "muted small" }, "Set by hand: those categories are the team's punts here (none ticked = punts nothing) and its "
+        + "Punt $ on Standings. Found by the rules: the ticks show what the rules below found. Your team's punt is the one on Set lineups "
+        + "(untick all to let the rules decide)."),
+      h("div", { class: "table-wrap" }, h("table", {}, h("tbody", {}, rows)))));
+  }
   function drawFit() {
     const res = fitData;
-    if (!res.teams.length) return fitOut.replaceChildren(message("No team is punting anything by these rules."));
+    drawEditor(res);
+    if (!res.teams.length) return fitOut.replaceChildren(message("No team is punting anything by these rules or by hand."));
     fitOut.replaceChildren(
       ...(res.standings ? [] : [h("p", { class: "muted small" }, "No per-game standings for this league: only the mean z rule applies.")]),
       ...res.teams.map((t) => {
         const rows = showAll.checked ? t.players : t.players.filter((p) => !p.fits);
         return h("div", { class: "card" },
           h("h3", {}, t.mine ? `${t.team} (my team)` : t.team),
-          h("p", { class: "small" }, "Punting ", t.punts.map(puntText).join(" · ")),
+          h("p", { class: "small" }, t.set ? "Punting (set by hand) " : "Punting ", t.punts.map(puntText).join(" · ")),
           rows.length ? table(rows, [
             { key: "name", label: "Player", player: true },
             { key: "actual", label: "Actual $", cls: "num", render: (r) => money(r.actual) },
@@ -263,12 +304,13 @@ export async function render(el, { leagueId }) {
       "Teams that punt a category, and their players who don't fit it: priced under the team's punts (Actual $ with those categories "
       + "left out) they're worth no more than usual, so their value goes to waste there. A team punts a category when it's last per game "
       + "in the standings by a clear gap (in standard deviations of the other teams' values), or when its roster's mean z there (Team z, "
-      + "plain mean) is very low. Season stats only, no projection."),
+      + "plain mean) is very low; or as you set them by hand below. Season stats only, no projection."),
     h("div", { class: "controls" },
       h("label", { class: "inline", title: "How far behind the next-to-last team, in standard deviations of the other teams" }, "Last by ≥ ", gapSd, " sd"),
       h("label", { class: "inline", title: "A roster's plain mean z in the category at or below this also counts as a punt" }, "or mean z ≤ ", lowZ),
       h("label", { class: "inline" }, showAll, " show players who fit too"),
       h("button", { onclick: findFit }, "Find")),
+    puntEditor,
     fitOut,
     h("div", { class: "view-head" }, h("h2", {}, "Trade ideas")),
     h("p", { class: "muted small" },

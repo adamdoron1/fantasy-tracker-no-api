@@ -339,8 +339,9 @@ def _clash(a: dict, b: dict) -> str | None:
 
 
 def _group(w: dict) -> list[dict]:
-    """The other watchers of the same lineup (league and day) that can still act or already did."""
-    return [o for o in _load() if o["id"] != w.get("id") and o["league_id"] == w["league_id"]
+    """The other watchers of the same lineup (league and day) that can still act or already did (not the one
+    w replaces, when it's an edit)."""
+    return [o for o in _load() if o["id"] not in (w.get("id"), w.get("replaces")) and o["league_id"] == w["league_id"]
             and o["date"] == w["date"] and o["state"] in LIVE]
 
 
@@ -517,13 +518,24 @@ def add(w: dict, place: str | None = None) -> dict:
     """w: league_id, team_id, date, player_id, player_name, nba_team, player_status, slot, bench_id,
     bench_name, bench_team, bench_locked, trigger_name, trigger_team, trigger, every_min, and optionally
     also (more conditions: [{trigger_name, trigger_team, trigger, join ("and" / "or")}]).
-    place: where it goes among the watchers it clashes with: "first" (it wins) or "last"."""
+    place: where it goes among the watchers it clashes with: "first" (it wins) or "last".
+    replaces: an edit: the id of a watcher of the same lineup still watching, which this one takes the place of
+    (its priority, unless it clashes and place says otherwise)."""
     w = {**w, "also": _clean_also(w.get("also") or [])}
     if not w["also"]:
         del w["also"]
     if not w.get("permanent"):
         w.pop("permanent", None)
+    old_id = w.pop("replaces", "") or ""
+    if old_id:
+        old = next((o for o in watchers() if o["id"] == old_id), None)
+        if old is None:
+            raise KeyError(f"No watcher {old_id} (it may have been removed)")
+        if old["state"] != "watching" or (old["league_id"], old["date"]) != (w["league_id"], w["date"]):
+            raise ValueError("That watcher can't be edited any more: it already acted or ended (add a new one)")
+        w["replaces"] = old_id  # left out of the clash checks
     result = check(w)
+    w.pop("replaces", None)
     if result["errors"]:
         raise ValueError("; ".join(result["errors"]))
     if result["conflicts"] and place not in ("first", "last"):
@@ -536,12 +548,15 @@ def add(w: dict, place: str | None = None) -> dict:
             # just ahead of the first watcher it clashes with
             first = min(_priority(o) for o in group if o["id"] in clashing)
             priority = first - 0.5
+        elif old_id and place is None:
+            priority = next(_priority(o) for o in _load() if o["id"] == old_id)  # an edit keeps its place
         else:
             priority = max((_priority(o) for o in group), default=0) + 1
         new = {**w, "id": uuid.uuid4().hex[:8], "state": "watching", "created": _now(),
                "game_start": start.isoformat(), "deadline": result["deadline"], "priority": priority,
                "next_check": 0, "log": []}
-        _log(new, f"watching until {_hm(_deadline(new))}")
+        _log(new, f"watching until {_hm(_deadline(new))}" + (f" (edited; replaces {old_id})" if old_id else ""))
+        _load()[:] = [o for o in _load() if o["id"] != old_id]
         _load().append(new)
         _renumber(new)
         _save()
@@ -684,10 +699,13 @@ def add_permanent(league_id: str, t: dict) -> list[dict]:
     errors = permanent_errors(t)
     if errors:
         raise ValueError("; ".join(errors))
+    # A change keeps the id: the day's watcher that already acted still counts as that day's (none is made again);
+    # one still waiting is removed and made again from the new conditions.
+    old = next((x["id"] for x in permanent(league_id) if x["player_id"] == t["player_id"]), None)
     remove_permanent(league_id, t["player_id"])
     with _lock:
         lists = _perm_load()
-        lists.setdefault(league_id, []).append({"id": uuid.uuid4().hex[:8], **t, "created": _now()})
+        lists.setdefault(league_id, []).append({"id": old or uuid.uuid4().hex[:8], **t, "created": _now()})
         PERM_PATH.write_text(json.dumps(lists, indent=1, ensure_ascii=False), encoding="utf-8")
     return permanent(league_id)
 

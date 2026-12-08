@@ -360,6 +360,21 @@ def test_punts_keep_only_puntable_categories(client):
     assert client.post(f"/api/league/{LEAGUE}/punts", json={}).status_code == 422
 
 
+def test_team_punts_are_set_per_team_and_mine_go_to_my_punt(client):
+    seed_league()
+    url = f"/api/league/{LEAGUE}/team-punts"
+    assert client.post(url, json={"team_id": "4", "categories": ["fg%", "to/g"]}).json() == ["fg%", "to/g"]
+    assert client.post(url, json={"team_id": "4", "categories": ["rebounds"]}).status_code == 400
+    assert store.load_team_punts() == {LEAGUE: {"4": ["fg%", "to/g"]}}
+    client.post(url, json={"team_id": "4", "categories": []})  # punts nothing: still set
+    assert store.load_team_punts() == {LEAGUE: {"4": []}}
+    client.post(url, json={"team_id": "4", "categories": None})  # back to the rules
+    assert store.load_team_punts() == {}
+    client.post(url, json={"team_id": "3", "categories": ["ft%"]})  # my team: Set lineups' punt
+    assert store.load_punts() == {LEAGUE: ["ft%"]} and store.load_team_punts() == {}
+    assert client.post(url, json={"team_id": "9", "categories": []}).status_code == 404
+
+
 def test_do_not_roster_and_roster_if_starting_exclude_each_other(client):
     mark = {"player_id": "p1", "name": "A B", "on": True}
     assert client.post(f"/api/league/{LEAGUE}/roster-if-starting", json=mark).json() == {"p1": "A B"}

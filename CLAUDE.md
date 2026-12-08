@@ -36,6 +36,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (NBA.com hustle stats), rim contests (`LeagueDashPtStats` Defense `DEF_RIM_FGA`), potential assists (Passing) per game, with the
   span's dates as NBA.com's DateFrom/DateTo; "last N games" and a minutes cutoff are refused (NBA.com can't filter so). Cached 3 h;
   matched to rows by name without accents; shown and filterable, never priced.
+- A player's or team's overall z is shown everywhere as mean z (the mean of the 9 categories' z, never their sum): Pricing,
+  Set lineups, Pickups, Team z, the game log, Price math (its $ per unit is per unit of mean z). Internally sums are still used
+  where only order matters (planning, pools).
 - Team z tab: mean z per category per roster, plain (every player alike, default) or weighted by games (toggle, `ftna.teamzMean`).
 - Standings: clicking a team name opens its roster's prices (`/api/league/{id}/team-prices`, `services.team_prices`:
   Actual $, and Punt $ = Actual $ under my punt for my team). Pricing Filters: "Teams" picks fantasy teams (and/or Free agent),
@@ -46,6 +49,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
 - Trade page "Punt fit" (`services.punt_fit`, `/api/league/{id}/punt-fit?gap_sd=&low_z=`): a team punts a category when it's
   last per game in the standings by >= gap_sd std of the other teams (TO: most), or its roster's plain mean z there (Team z) is
   <= low_z (H2H / no GP: only this rule). Players priced under the team's punts (`cached_lineup_prices(actual=True)`): no gain = doesn't fit.
+  Punts set by hand win over the rules (`services.set_punts`): mine = Set lineups' punt (`punts.json`; none = rules decide), others
+  from the Trade page's "Each team's punts" (`data/team_punts.json`, `store.set_team_punts`, `POST /api/league/{id}/team-punts
+  {team_id, categories}`: None = rules, [] = punts nothing). They also give Standings' Punt $ column and the team breakdown's Punt $.
 - Set lineups shows each player's Actual $ (`lineup_prices(actual=True)`; Standings' Roster $ still uses Blend $) next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
   planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
@@ -60,6 +66,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   is remade every day his team plays by `watch.sync_permanent` in `balance_plans` (watcher field `permanent` = template id, once
   a day, kept whatever happens to it). Refused unless every condition is about a player of his own NBA team (`watch.player_teams()`
   wins over the team picked) and the spot is ANY or BN; a day where a condition's player has since left his team is skipped with a warning.
+  "edit" (next to a ticked box; "view" once a one-time one acted) opens the same box filled in: a one-time watcher is saved
+  with `replaces` (`watch.add`: only while it's watching; left out of the clash checks, keeps its priority), a permanent one
+  over its template (`add_permanent` keeps the id, so a day whose watcher already acted gets no second one).
   The plan holds a player some watcher (not ris) is still waiting to move in on BN (`services._held_for_watchers`), with an active
   spot kept empty as for roster-if-starting unless the watcher benches a chosen player; the day's permanent watchers are made first.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves

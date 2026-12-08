@@ -57,9 +57,10 @@ export function playerTeams() {
 }
 
 // The condition rows. `alive()`: whether the page is still shown (the "Check now" lookup polls until then).
-// first: optional {trigger_name, trigger_team, trigger} to start with. Returns {el, values()}; values()
-// gives [{trigger_name, trigger_team, trigger}], or null if a name is missing.
-export function conditionEditor({ leagueId, players, alive, first = null, listId = "watch-names" }) {
+// first: optional {trigger_name, trigger_team, trigger} to start with; initial: every condition to start with
+// (an edit: [first, ...also]). Returns {el, values()}; values() gives [{trigger_name, trigger_team, trigger}],
+// or null if a name is missing.
+export function conditionEditor({ leagueId, players, alive, first = null, initial = null, listId = "watch-names" }) {
   const conds = [];
   const box = h("div");
   const more = h("button", { class: "secondary tiny", title: "The watcher acts only once every condition holds",
@@ -118,7 +119,7 @@ export function conditionEditor({ leagueId, players, alive, first = null, listId
     box.append(c.el);
     more.disabled = conds.length >= MAX_CONDITIONS;
   }
-  addRow(first);
+  (initial?.length ? initial : [first]).forEach((c) => addRow(c));
 
   return {
     el: h("div", {},

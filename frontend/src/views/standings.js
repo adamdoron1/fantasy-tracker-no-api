@@ -56,8 +56,10 @@ export async function render(el, ctx) {
       render: (r) => h("a", { href: "#", class: "team-link", onclick: (e) => { e.preventDefault(); showTeam(r.Team); } }, r.Team) },
     { key: "Total", fmt: "dec1", cls: "num strong" },
     ...(hasValues ? [{ key: "value", label: "Roster $", cls: "num", render: (r) => worth(r.value, r.value_neg) }] : []),
-    ...(hasValues && data.punts?.length ? [{ key: "punt_value", label: `Punt $ (${data.punts.join(", ")})`, cls: "num",
-      render: (r) => worth(r.punt_value, r.punt_value_neg) }] : []),
+    ...(hasValues && data.teams.some((r) => r.punts) ? [{ key: "punt_value", label: "Punt $", cls: "num",
+      title: "The roster under the team's punts (yours from Set lineups, others' as set on the Trade page)",
+      render: (r) => (r.punts ? h("span", {}, worth(r.punt_value, r.punt_value_neg), " ",
+        h("span", { class: "muted small" }, r.punts.join(", "))) : "") }] : []),
     ...(data.teams[0] && "GP" in data.teams[0] ? [{ key: "GP", fmt: "int", cls: "num" }] : []),
     ...cats.map((c) => ({
       key: c,
@@ -84,7 +86,7 @@ export async function render(el, ctx) {
       { key: "team", label: "NBA" },
       { key: "status", label: "Status" },
       priceCol("actual", "Actual $", "What he has been worth so far: season stats only, no projection or player weights", !punting),
-      ...(punting ? [priceCol("punt", `Punt $ (${res.punts.join(", ")})`, "Actual $ under your punt", true)] : []),
+      ...(punting ? [priceCol("punt", `Punt $ (${res.punts.join(", ")})`, "Actual $ under the team's punt", true)] : []),
     ];
     const total = (key) => h("span", { class: "nowrap" }, money(sum(key, 1)),
       sum(key, -1) ? [" ", h("span", { class: "error" }, `(${money(sum(key, -1))})`)] : "");
@@ -110,7 +112,8 @@ export async function render(el, ctx) {
       (perGame ? "Counting stats divided by games played (GP); FG% and FT% unchanged. Roto points in brackets"
         : "Season totals with roto points per category in brackets") + (SOURCE_NOTE[data.points_source] || ".")
       + (hasValues ? " Roster $: the roster's Set lineups prices summed (positive), with the negative ones in brackets"
-        + (data.punts?.length ? "; Punt $ is your team under your punt." : ".") : "")),
+        + (data.teams.some((r) => r.punts) ? "; Punt $: under the team's punts, where they're set (yours on Set lineups, "
+          + "others on the Trade page)." : ".") : "")),
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
     breakdown,
     h("h3", {}, "By category"),

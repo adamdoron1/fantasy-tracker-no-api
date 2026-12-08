@@ -4,6 +4,7 @@ leagues/<league_id>.json   settings, teams, rosters and stat totals
 do_not_roster.json         per league, players the lineup planner always benches
 roster_if_starting.json    per league, players the planner benches unless verified starting (an auto watcher moves them in)
 punts.json                 per league, the categories my team punts (Set lineups punt price)
+team_punts.json            per league, the categories other teams punt, as set on the Trade page
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
 standings_history/<league_id>.json  a roto league's standings, one snapshot per day (or rebuilt from
                            Yahoo's standings chart: "backfill": true)
@@ -191,4 +192,28 @@ def set_punts(league_id: str, categories: list[str]) -> list[str]:
     else:
         punts.pop(league_id, None)
     _write_json(PUNTS_PATH, punts)
+    return categories
+
+
+TEAM_PUNTS_PATH = DATA_DIR / "team_punts.json"
+
+
+def load_team_punts() -> dict[str, dict[str, list[str]]]:
+    """{league_id: {team_id: [punted categories]}} for other teams, as set by hand ([] = punts nothing)."""
+    if not TEAM_PUNTS_PATH.exists():
+        return {}
+    return json.loads(TEAM_PUNTS_PATH.read_text(encoding="utf-8"))
+
+
+def set_team_punts(league_id: str, team_id: str, categories: list[str] | None) -> list[str] | None:
+    """Set a team's punts by hand; None = not set (Punt fit finds them itself)."""
+    punts = load_team_punts()
+    league = punts.setdefault(league_id, {})
+    if categories is None:
+        league.pop(team_id, None)
+    else:
+        league[team_id] = categories
+    if not league:
+        del punts[league_id]
+    _write_json(TEAM_PUNTS_PATH, punts)
     return categories
