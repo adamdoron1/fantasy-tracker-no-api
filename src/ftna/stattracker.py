@@ -126,10 +126,26 @@ def page(key: str, http_status: int, html: str, error: str = "") -> None:
         return
     if what.startswith("y"):
         past, _, tid = what[1:].partition("_")
+        if missing := _not_filled_in(html):
+            with _lock:
+                live["errors"][what] = (f"Yahoo's {past} page doesn't have {', '.join(missing)}'s stats yet although the "
+                                        "game is over; it's asked for again at the next update")
+            return
         _remember("lines", league_id, past, tid, line)
         return
     with _lock:
         live["teams"][what] = {"line": line, "played": played, "fetched": time.time()}
+
+
+OUT_MARKS = {"O", "INJ", "SUSP", "NA"}  # a player so marked can have no line in a finished game (he didn't play)
+
+
+def _not_filled_in(html: str) -> list[str]:
+    """A past day's page Yahoo hasn't filled in yet: active players whose game shows a final score but who have no
+    line at all ("-", not 0) without being marked out. Yahoo has sent such a page hours after the games, which read
+    as 0 games played; their names, else []."""
+    return [p["name"] for p in yp.parse_team_day(html)["players"]
+            if p["slot"] not in INACTIVE and p["final"] and p["blank"] and p["status"] not in OUT_MARKS]
 
 
 def _team_line(html: str) -> tuple[dict, list[str]]:

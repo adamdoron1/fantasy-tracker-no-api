@@ -254,9 +254,11 @@ def test_parse_team_day_on_my_team_page() -> None:
         "name": "Jamal Murray", "player_id": "5638", "slot": "PG",
         "line": {"MIN": 27, "FGM": 8, "FGA": 15, "FTM": 4, "FTA": 4, "3PTM": 3, "PTS": 23, "REB": 4, "AST": 7,
                  "ST": 1, "BLK": 0, "TO": 2},  # MIN "27:30" counts 27
+        "final": False, "blank": False, "status": "",  # the fixture has no game scores
     }
     assert players["Austin Reaves"]["slot"] == "BN"
     assert set(players["Jalen Duren"]["line"].values()) == {0}  # "-" and "-/-" cells
+    assert players["Jalen Duren"]["blank"]
     assert day["totals"] == {"MIN": 0, "FGM": 14, "FGA": 28, "FTM": 6, "FTA": 6, "3PTM": 5, "PTS": 39, "REB": 9,
                              "AST": 10, "ST": 1, "BLK": 1, "TO": 3}
 

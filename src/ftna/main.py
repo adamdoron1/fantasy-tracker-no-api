@@ -625,9 +625,20 @@ def meta():
     return {"extension_version": manifest["version"]}
 
 
+class _AppFiles(StaticFiles):
+    """The built frontend. Everything but Vite's hashed `assets/` is revalidated on each load, so after a pull
+    and rebuild the browser never keeps an old index.html that points at deleted scripts."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if not path.startswith("assets/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 dist = ROOT / "frontend" / "dist"
 if dist.exists():
-    app.mount("/", StaticFiles(directory=dist, html=True), name="app")
+    app.mount("/", _AppFiles(directory=dist, html=True), name="app")
 
 
 def run():

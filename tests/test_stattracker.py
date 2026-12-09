@@ -382,6 +382,37 @@ def test_last_nights_page_is_saved_as_that_days_line(league, clock):
     assert "2" not in st._live.get(LEAGUE, {}).get("teams", {})  # not today's line
 
 
+def finished_page(rows: list[tuple[str, str, list[str]]]) -> str:
+    """Last night's team page with each player's game over (Yahoo's score next to his name); a row's name may
+    carry Yahoo's status mark as "Name|O"."""
+    html = team_page([(slot, name.split("|")[0], stats) for slot, name, stats in rows], None)
+    for _, name, _ in rows:
+        player, _, mark = name.partition("|")
+        extra = f'<span class="ysf-player-status F-injury">{mark}</span>' if mark else ""
+        html = html.replace(f"{player}</a>", f'{player}</a>{extra}<span class="ysf-game-status">L, 104-105 @ MIN</span>')
+    return html
+
+
+def test_last_nights_page_without_stats_for_finished_games_is_asked_for_again(league, clock):
+    # Yahoo sent this hours after the games: the scores are up, the players' lines aren't.
+    st.page(f"{LEAGUE}-y{PREV}_2", 200, finished_page([("PG", "Ann Able", EMPTY), ("C", "Bo Bell", EMPTY)]))
+    assert "2" not in st._load(LEAGUE)["lines"].get(PREV, {})
+    assert "Ann Able, Bo Bell" in st._live[LEAGUE]["errors"][f"y{PREV}_2"]
+    assert "2" in st.wants_lines(LEAGUE)
+    # Filled in later: saved, and the error is gone.
+    played = _line_cells("30", "2/4", "6/6", 0, 10, 1, 1, 0, 0, 1)
+    st.page(f"{LEAGUE}-y{PREV}_2", 200, finished_page([("PG", "Ann Able", played), ("C", "Bo Bell", played)]))
+    assert st._load(LEAGUE)["lines"][PREV]["2"]["line"]["GP"] == 2
+    assert f"y{PREV}_2" not in st._live[LEAGUE]["errors"]
+
+
+def test_last_nights_page_keeps_an_out_player_or_a_benched_one_without_a_line(league, clock):
+    played = _line_cells("30", "2/4", "6/6", 0, 10, 1, 1, 0, 0, 1)
+    st.page(f"{LEAGUE}-y{PREV}_2", 200, finished_page([("PG", "Ann Able", played), ("C", "Bo Bell|O", EMPTY),
+                                                       ("BN", "Cy Cole", EMPTY)]))
+    assert st._load(LEAGUE)["lines"][PREV]["2"]["line"]["GP"] == 1
+
+
 def test_log_with_last_nights_games_is_the_start(league, clock):
     snapshot({t: g - 2 for t, g in LOG_GP.items()})  # yesterday started 2 games lower; 2 played last night
     save_all_logs()

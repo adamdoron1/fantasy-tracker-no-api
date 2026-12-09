@@ -425,13 +425,17 @@ def _day_line(header: list[str], cells: list[str]) -> dict[str, int]:
     return line
 
 
+_FINAL_RE = re.compile(r"[WLT],\s*\d+-\d+")  # a finished game's score on a team page ("W, 120-119 @ NOP")
+
+
 def parse_team_day(html: str) -> dict:
     """A team page's daily stats (team?date=...; live while games are on):
-    {"players": [{"name", "player_id", "slot", "line"}], "totals": line or None}, where a line is
-    {key: int for DAY_LINE} and "totals" is Yahoo's "Starting Lineup Totals" row (active spots only).
-    Raises ValueError if the page has no MIN column."""
+    {"players": [{"name", "player_id", "slot", "line", "final", "blank", "status"}], "totals": line or None}, where a
+    line is {key: int for DAY_LINE} and "totals" is Yahoo's "Starting Lineup Totals" row (active spots only).
+    final: his game shows a final score ("L, 104-105 @ MIN"); blank: his MIN cell is "-" (no line at all, unlike
+    "0"); status: Yahoo's mark ("O", "GTD", ...). Raises ValueError if the page has no MIN column."""
     header, rows = _daily_rows(html)
-    pos = header.index("Pos")
+    pos, minutes = header.index("Pos"), header.index("MIN")
     players, totals = [], None
     for tr, cells in rows:
         if any(c.startswith("Starting Lineup Totals") for c in cells):
@@ -440,8 +444,12 @@ def parse_team_day(html: str) -> dict:
         link = next((a for a in tr.find_all("a", href=True) if _PLAYER_LINK_RE.search(a["href"]) and _text(a)), None)
         if link is None or cells[pos] not in SLOTS:
             continue  # an empty spot
+        game = tr.find(class_="ysf-game-status")
+        mark = tr.find(class_="ysf-player-status") or tr.find(class_="F-injury")
         players.append({"name": _text(link), "player_id": _PLAYER_LINK_RE.search(link["href"])[1],
-                        "slot": cells[pos], "line": _day_line(header, cells)})
+                        "slot": cells[pos], "line": _day_line(header, cells),
+                        "final": bool(game and _FINAL_RE.match(_text(game))),
+                        "blank": cells[minutes] in ("-", ""), "status": _text(mark) if mark else ""})
     return {"players": players, "totals": totals}
 
 

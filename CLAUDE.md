@@ -10,7 +10,7 @@ extension (the Yahoo API is closed). See README.md for the flow.
   `data/`). `test_real_pages.py` checks the parsers against the developer's own `data/raw/` and skips without it.
   Known bugs are kept as `xfail(strict=True)` tests: fixing one makes it fail until the marker is removed.
 - Frontend: vanilla JS Vite app in `frontend/` (`npm run dev`, proxies `/api` to FTNA_PORT).
-  `public/` holds the home-screen manifest and icons.
+  `public/` holds the home-screen manifest and icons. The backend serves the built `frontend/dist` (`main._AppFiles`): `Cache-Control: no-cache` on all but the hashed `assets/`.
 - Extension: `extension/` (MV3). The worker fetches Yahoo pages; the backend decides which (`crawl.py`).
   Refreshes use 3 download slots (`/api/crawl/next` for an idle slot; `_take` waits while pages are out and
   none queued); Yahoo pushback sets `status.slow`: one page at a time, long pauses, the page retried once.
@@ -156,6 +156,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   page `team?date=<yesterday>`, read the next day) and yesterday's start (the tracker's own, else yesterday's standings
   snapshot GP): GP = start + last night → the log is the start; GP = start → log + last night's line (log re-read every
   `LOG_RETRY_S` until Yahoo catches up); no log today → yesterday's start + last night; anything else → an error
+  + a past day's team page whose active players have a final score but no line ("-") without an Out mark isn't
+  filled in yet (`stattracker._not_filled_in`; Yahoo sent one hours after the games): not saved, asked for again
   + each team's line today from its team
   page (`team?date=<day>`, `yp.parse_team_day`: Yahoo's "Starting Lineup Totals" row; GP = active-spot players whose line
   isn't all zeros). No estimates: without every team's pre-game log the tab shows an error, no table. Pages go through the extension (app page port `fetch`, 3 at a time with
