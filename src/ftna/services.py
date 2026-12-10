@@ -605,7 +605,7 @@ def punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6) -> dict:
     standard deviations of the other teams' values (fewest is last; for TO the most), or when its roster's plain mean
     z there (Team z) is low_z or less. A team whose punts were set by hand (`set_punts`) uses those instead. Each player
     is then priced under his team's punts (Actual $ with those categories left out): one whose punt $ isn't above his
-    Actual $ doesn't fit. every_team: each team's set punts (None = not set) and the ones found, for the editor."""
+    Actual $ doesn't fit. For every other team, my_gainers: my players worth more under its punts (best trade bait). every_team: each team's set punts (None = not set) and the ones found, for the editor."""
     data = _load_league(league_id)
     if data is None:
         raise KeyError(f"League {league_id} hasn't been refreshed from Yahoo yet")
@@ -646,16 +646,22 @@ def punt_fit(league_id: str, gap_sd: float = 0.75, low_z: float = -0.6) -> dict:
         for pt in punts:
             pt["mean_z"] = mean_z.get(team["name"], {}).get(pt["cat"])
         punt = cached_lineup_prices(nteams, [pt["cat"] for pt in punts], actual=True)
-        players = []
-        for p in team.get("roster", []):
-            key = _normalize_name(p["name"])
-            if key not in actual or key not in punt:
-                continue
-            gain = round(punt[key] - actual[key], 1)
-            players.append({"name": p["name"], "actual": actual[key], "punt": punt[key], "gain": gain, "fits": gain > 0})
-        players.sort(key=lambda r: r["gain"])
-        out.append({"team": team["name"], "team_id": tid, "mine": tid == data.get("my_team_id"), "set": tid in by_hand,
-                    "punts": punts, "players": players})
+        def priced(roster: list[dict]) -> list[dict]:
+            rows = []
+            for p in roster:
+                key = _normalize_name(p["name"])
+                if key not in actual or key not in punt:
+                    continue
+                gain = round(punt[key] - actual[key], 1)
+                rows.append({"name": p["name"], "actual": actual[key], "punt": punt[key], "gain": gain, "fits": gain > 0})
+            return rows
+
+        mine = tid == data.get("my_team_id")
+        players = sorted(priced(team.get("roster", [])), key=lambda r: r["gain"])
+        my_roster = data.get("teams", {}).get(data.get("my_team_id"), {}).get("roster", [])
+        my_gainers = [] if mine else sorted((r for r in priced(my_roster) if r["fits"]), key=lambda r: -r["gain"])
+        out.append({"team": team["name"], "team_id": tid, "mine": mine, "set": tid in by_hand,
+                    "punts": punts, "players": players, "my_gainers": my_gainers})
     out.sort(key=lambda t: (not t["mine"], t["team"].lower()))
     every = [{"team_id": tid, "team": t["name"], "mine": tid == data.get("my_team_id"), "set": by_hand.get(tid),
               "found": [c for c in _CAT_LABEL if c in found.get(t["name"], {})]} for tid, t in data.get("teams", {}).items()]

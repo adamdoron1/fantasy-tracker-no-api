@@ -279,17 +279,20 @@ export async function render(el, { leagueId }) {
       ...(res.standings ? [] : [h("p", { class: "muted small" }, "No per-game standings for this league: only the mean z rule applies.")]),
       ...res.teams.map((t) => {
         const rows = showAll.checked ? t.players : t.players.filter((p) => !p.fits);
+        const cols = [
+          { key: "name", label: "Player", player: true },
+          { key: "actual", label: "Actual $", cls: "num", render: (r) => money(r.actual) },
+          { key: "punt", label: "Under the punt", cls: "num", render: (r) => money(r.punt) },
+          { key: "gain", label: "Change", cls: "num strong", render: (r) => `${r.gain > 0 ? "+" : ""}${r.gain.toFixed(1)}`,
+            style: (r) => (r.fits ? "color: var(--ok)" : "color: var(--error)") },
+        ];
         return h("div", { class: "card" },
           h("h3", {}, t.mine ? `${t.team} (my team)` : t.team),
           h("p", { class: "small" }, t.set ? "Punting (set by hand) " : "Punting ", t.punts.map(puntText).join(" · ")),
-          rows.length ? table(rows, [
-            { key: "name", label: "Player", player: true },
-            { key: "actual", label: "Actual $", cls: "num", render: (r) => money(r.actual) },
-            { key: "punt", label: "Under the punt", cls: "num", render: (r) => money(r.punt) },
-            { key: "gain", label: "Change", cls: "num strong", render: (r) => `${r.gain > 0 ? "+" : ""}${r.gain.toFixed(1)}`,
-              style: (r) => (r.fits ? "color: var(--ok)" : "color: var(--error)") },
-            { key: "fits", label: "", render: (r) => (r.fits ? "fits" : "doesn't fit") },
-          ]) : message("Everyone on it gains under the punt."));
+          rows.length ? table(rows, [...cols, { key: "fits", label: "", render: (r) => (r.fits ? "fits" : "doesn't fit") }])
+            : message("Everyone on it gains under the punt."),
+          t.mine ? null : h("p", { class: "small strong" }, "My players who gain under this punt"),
+          t.mine ? null : t.my_gainers.length ? table(t.my_gainers, cols) : message("None of my players gains under this punt."));
       }));
   }
   async function findFit() {

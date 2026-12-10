@@ -623,6 +623,23 @@ def test_punt_fit_uses_punts_set_by_hand_over_the_rules(pool: None, monkeypatch:
     punt = services.cached_lineup_prices(5, ["ft%"], actual=True)
     assert two["players"][0]["gain"] == round(punt[key(2)] - actual[key(2)], 1)
 
+def test_punt_fit_lists_my_players_who_gain_under_another_teams_punt(pool: None, monkeypatch: pytest.MonkeyPatch):
+    save_league("L1", {"1": [pname(i) for i in range(0, 20, 2)], "2": [pname(i) for i in range(1, 20, 2)]})
+    monkeypatch.setattr(services, "standings", lambda *a, **k: {"teams": [], "categories": []})
+    store.set_team_punts("L1", "2", ["ft%", "fg%"])
+    store.set_punts("L1", ["to/g"])
+    out = services.punt_fit("L1", low_z=-99)
+    teams = {t["team_id"]: t for t in out["teams"]}
+    assert teams["1"]["my_gainers"] == []  # my own team: nothing to offer myself
+    actual = services.cached_lineup_prices(2, [], actual=True)
+    punt = services.cached_lineup_prices(2, ["ft%", "fg%"], actual=True)
+    want = sorted(((round(punt[key(i)] - actual[key(i)], 1), pname(i)) for i in range(0, 20, 2)), reverse=True)
+    want = [name for gain, name in want if gain > 0]
+    got = teams["2"]["my_gainers"]
+    assert want and sorted(p["name"] for p in got) == sorted(want) and all(p["fits"] for p in got)
+    assert [p["gain"] for p in got] == sorted((p["gain"] for p in got), reverse=True)
+
+
 # --- roster-if-starting watchers ------------------------------------------------------------
 
 def _lineup_player(pid: str, z: float, dnr: bool = False) -> dict:
