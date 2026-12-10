@@ -131,7 +131,7 @@ function planRows(l) {
   const rows = (l.players || []).map((p) => ({ ...p }))
     .sort((a, b) => order(a.planned) - order(b.planned));
   const byId = Object.fromEntries(rows.map((p) => [p.player_id, p]));
-  for (const w of l.watchers || []) {
+  for (const w of [...(l.watchers || [])].sort((a, b) => a.priority - b.priority)) { // ghosts of a spot in priority order
     const p = byId[w.player_id];
     if (!p) continue;
     if (w.slot === "BN" && p.planned === "BN") continue; // a bench-if-not-starting watcher for a player already on BN
@@ -140,7 +140,7 @@ function planRows(l) {
     const when = conditionsText([w, ...(w.also || [])], (c) => (c.trigger_name === w.player_name ? WHEN[c.trigger] || c.trigger
       : `${c.trigger_name} ${WHEN[c.trigger] || c.trigger}`));
     p.watched = p.watched ? `${p.watched} / ${when}` : when;
-    const ghost = { ...p, ghost: true, when, planned: any ? "any open spot" : w.slot, watched: null, benchedIf: null };
+    const ghost = { ...p, ghost: true, watch: w, when, planned: any ? "any open spot" : w.slot, watched: null, benchedIf: null };
     const spot = any ? "Util" : w.slot;
     const holder = w.bench_id && byId[w.bench_id];
     if (holder) holder.benchedIf = holder.benchedIf ? `${holder.benchedIf} / ${p.name} ${when}` : `${p.name} ${when}`;
@@ -152,6 +152,7 @@ function planRows(l) {
 }
 
 const ACTIVE_SLOTS = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util"];
+const tipoffText = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const conditionText = (cs) => conditionsText(cs, (c) => `${c.trigger_name} (${c.trigger_team}) ${WHEN[c.trigger] || c.trigger}`);
 const targetText = (slot) => (slot === "ANY" ? "any open spot" : slot === "BN" ? "the bench" : slot);
 
@@ -301,8 +302,27 @@ function leagueCard(l, redraw) {
     }
     redraw();
   }
+  // The watchers moving a player in, best priority first: who wins when they compete for the same spots.
+  const movingIn = (l.watchers || []).filter((w) => w.slot !== "BN").sort((a, b) => a.priority - b.priority);
+  async function reorder(w, step) {
+    try {
+      await post(`/api/watchers/${w.id}/reorder`, { step, among: movingIn.map((o) => o.id) });
+    } catch (e) {
+      notes[l.league_id] = { text: `Couldn't change the priority: ${e.message}`, kind: "error" };
+    }
+    redraw();
+  }
+  function priorityCell(w) {
+    if (!w || w.slot === "BN" || movingIn.length < 2) return "";
+    const i = movingIn.indexOf(w);
+    const arrow = (step, text, title, off) => h("button", { class: "secondary tiny", title, disabled: off,
+      onclick: () => reorder(w, step) }, text);
+    return h("span", { class: "nowrap", title: "When these watchers compete for the same spots, the lower number wins: "
+      + "spots left over in the plan are kept for them in this order, and one that fits nowhere else benches a lower one's player" },
+      `priority ${i + 1} `, arrow(-1, "↑", "Higher priority", i === 0), " ", arrow(1, "↓", "Lower priority", i === movingIn.length - 1));
+  }
   function customCell(p) {
-    if (p.ghost) return "";
+    if (p.ghost) return priorityCell(p.watch);
     const ws = once(p);
     const t = perm(p);
     // Why there can't be a one-time watcher now (the box shows, disabled, with this as its tooltip).
@@ -437,8 +457,9 @@ function leagueCard(l, redraw) {
       { key: "name", label: "Player", player: true,
         render: (p) => (p.ghost ? `${p.name} (if ${p.when})` : p.dnr ? `${p.name} (do not roster)`
           : p.watched ? `${p.name} (unless ${p.watched})` : p.name) },
-      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : p.ease ? h("span", { class: "nowrap" }, p.opponent, easeBadge(p.ease.all, "all", p.ease.team),
-          p.ease.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null) : p.opponent || (p.playing ? "yes" : "")),
+      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : h("span", { class: "nowrap" }, p.opponent || (p.playing ? "yes" : ""),
+          p.tipoff ? h("span", { class: "muted", title: "Tip-off, your time" }, ` ${tipoffText(p.tipoff)}`) : null,
+          p.ease ? easeBadge(p.ease.all, "all", p.ease.team) : null, p.ease?.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null)),
         title: "Ease tab's full-season rank of the opponent (1 = easiest to put up stats against, of 30): for all top players, then for his positions" },
       { key: "z", label: "Mean z", cls: "num", title: "The mean of his categories' z-scores", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "price", label: "Actual $", cls: "num", render: (p) => money(p.price),

@@ -5,6 +5,7 @@ ScrapedLeague standing in for the Yahoo API.
 """
 import copy
 import json
+import math
 import itertools
 import re
 import threading
@@ -1479,12 +1480,40 @@ def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], reserv
 
 def _held_for_watchers(watchers: list[dict], league_id: str, date: str) -> tuple[set[str], set[str]]:
     """Players a watcher of the day is still waiting to move in (not roster-if-starting's, planned apart): (held, open).
-    held: kept on BN by the plan; open: those of them who also get an active spot kept empty, so the watcher can put
-    them in without benching anyone (into any open spot, or into a spot that was empty). One whose watcher benches a
-    chosen player just waits on BN: the watcher makes the room."""
+    held: kept on BN by the plan; open: those of them who may also get an active spot kept empty (if one is left over),
+    so the watcher can put them in without benching anyone (into any open spot, or into a spot that was empty). One
+    whose watcher benches a chosen player just waits on BN: the watcher makes the room."""
     mine = [w for w in watchers if w["league_id"] == league_id and w["date"] == date and w["state"] == "watching"
             and w["slot"] != "BN" and w.get("auto") != "ris"]
     return {w["player_id"] for w in mine}, {w["player_id"] for w in mine if not w.get("bench_id")}
+
+
+def _watcher_order(watchers: list[dict], league_id: str, date: str) -> dict[str, float]:
+    """{player_id: the best (lowest) priority of the day's watchers still waiting to move him in}, ris ones included."""
+    order: dict[str, float] = {}
+    for w in watchers:
+        if (w["league_id"], w["date"], w["state"]) == (league_id, date, "watching") and w["slot"] != "BN":
+            order[w["player_id"]] = min(order.get(w["player_id"], math.inf), w.get("priority", 0))
+    return order
+
+
+def _plan_keeping_spots(players: list[dict], candidates: list[str], slot_counts: dict[str, int],
+                        max_games: dict | None) -> tuple[dict, list[str]]:
+    """The day's plan with an active spot kept for watcher players only where it costs nobody else a start.
+
+    players: as for balance.plan, the watcher players already dnr (kept on BN); candidates: those of them who'd like a
+    spot kept, best priority first. The others are planned first; then each candidate in turn gets a spot (planned
+    ahead with RESERVE_Z) if every player who was active without him still is. Returns (plan, candidates given one)."""
+    plan = balance.plan(players, slot_counts, max_games)
+    starters = {pid for pid, s in plan["assign"].items() if s in balance.ACTIVE}
+    kept: list[str] = []
+    for pid in candidates:
+        trial_ids = {*kept, pid}
+        trial = balance.plan([{**p, "dnr": False, "z": p["z"] + RESERVE_Z} if p["player_id"] in trial_ids else p
+                              for p in players], slot_counts, max_games)
+        if all(trial["assign"][q] in balance.ACTIVE for q in starters) and trial["assign"][pid] in balance.ACTIVE:
+            plan, kept = trial, [*kept, pid]
+    return plan, kept
 
 
 def balance_plans(date: str | None) -> dict:
@@ -1536,7 +1565,7 @@ def balance_plans(date: str | None) -> dict:
         ris = roster_if_starting.get(lg["league_id"], {})
         # Moved in (or being moved in) by a watcher today: planned like anyone else from then on.
         moved_in = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
-                    and w["slot"] != "BN" and w["state"] in ("triggered", "sending", "done")}
+                    and w["slot"] != "BN" and w["state"] in ("triggered", "sending", "placed", "done")}
         # Benched by his "not starting" watcher: stays on BN for the day (no spot kept open for him).
         scratched = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
                      and w["slot"] == "BN" and w.get("auto") == "ris" and w["state"] == "done"}
@@ -1555,35 +1584,43 @@ def balance_plans(date: str | None) -> dict:
             })
         if date >= today:  # first, so the plan below already holds a spot for today's permanent watchers
             entry["warnings"] += watch.sync_permanent(lg["league_id"], team_id, date, players)
-        held, held_open = _held_for_watchers(watch.watchers(), lg["league_id"], date)
+        day_watchers = watch.watchers()
+        held, held_open = _held_for_watchers(day_watchers, lg["league_id"], date)
+        priority = _watcher_order(day_watchers, lg["league_id"], date)
+        slots_now = {p["player_id"]: p["slot"] for p in players}
+        # Moved in by his watcher, then benched again (a higher-priority watcher needed the room, auto-bench, or by
+        # hand): stays on BN for the day like a scratched one.
+        moved_out = {pid for pid in moved_in if slots_now.get(pid) == "BN" and not any(
+            w["player_id"] == pid and w["state"] in ("triggered", "sending") for w in day_watchers if w["league_id"] == lg["league_id"])}
+        moved_in -= moved_out
+        scratched |= moved_out
         if not teams_playing and not any(p["opponent"] for p in players):
             entry["warnings"].append("No games found for this date in Yahoo's page or the NBA schedule")
-        # Roster-if-starting players (until a watcher moved them in): one with a game is planned first, into an
-        # active spot he's eligible for; that spot is then left empty and he waits on BN, so the watcher can move
-        # him in without benching anyone. One without a game stays on BN, as do-not-roster.
-        # A custom watcher's player waiting to be moved in (e.g. "Draymond in if Curry starts") is held the same way.
-        waiting = {p["player_id"] for p in players if (p["ris"] and p["player_id"] not in moved_in or p["player_id"] in held)
-                   and not p["locked"]}
-        reserve = {p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]
-                   and p["player_id"] not in scratched and (p["ris"] or p["player_id"] in held_open)}
+        # Roster-if-starting players (until a watcher moved them in) and a custom watcher's player waiting to be
+        # moved in (e.g. "Draymond in if Curry starts") wait on BN. Everyone else is planned first; then, by watcher
+        # priority, each waiting player with a game gets an active spot kept empty if one is left over, so his
+        # watcher can move him in without benching anyone. One without a game stays on BN, as do-not-roster.
+        waiting = {p["player_id"] for p in players if (p["ris"] and p["player_id"] not in moved_in or p["player_id"] in held
+                                                      or p["player_id"] in moved_out) and not p["locked"]}
+        by_id = {p["player_id"]: p for p in players}
+        candidates = sorted((p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]
+                             and p["player_id"] not in scratched and (p["ris"] or p["player_id"] in held_open)),
+                            key=lambda pid: (priority.get(pid, math.inf), -by_id[pid]["z"]))
         try:
-            result_plan = balance.plan(
-                [{**p, "dnr": p["dnr"] or (p["player_id"] in waiting and p["player_id"] not in reserve),
-                  "z": p["z"] + (RESERVE_Z if p["player_id"] in reserve else 0)} for p in players],
-                slot_counts, max_games)
+            result_plan, kept = _plan_keeping_spots(
+                [{**p, "dnr": p["dnr"] or p["player_id"] in waiting} for p in players], candidates, slot_counts, max_games)
         except ValueError as e:
             entry["warnings"].append(f"Couldn't plan: {e}")
             continue
         reserved = {}
-        for p in players:
-            if p["player_id"] not in reserve:
-                continue
-            slot = result_plan["assign"][p["player_id"]]
-            if slot in balance.ACTIVE:
-                reserved[p["player_id"]] = slot
-                result_plan["assign"][p["player_id"]] = "BN"
-            else:
-                entry["warnings"].append(f"{p['name']}: no eligible active spot to keep open for him")
+        for pid in kept:
+            reserved[pid] = result_plan["assign"][pid]
+            result_plan["assign"][pid] = "BN"
+        for pid in candidates:
+            if pid not in reserved:
+                entry["warnings"].append(f"{by_id[pid]['name']}: no spot kept open for him (the players without a watcher "
+                                         "fill the lineup); his watcher still puts him in if a spot opens, or benches a "
+                                         "lower-priority watcher's player")
         current = {p["player_id"]: p["slot"] for p in players}
         result_plan["moves"] = {pid: s for pid, s in result_plan["assign"].items() if s != current[pid]}
         entry["moves"] = result_plan["moves"]
@@ -1599,17 +1636,25 @@ def balance_plans(date: str | None) -> dict:
             # Bench him if his verified lineup doesn't have him: every roster-if-starting player with a game
             # today, also one already moved in (a late scratch).
             bench_if_not = [p["player_id"] for p in players if p["ris"] and p["playing"] and not p["locked"]]
-            ris_reserved = {pid: slot for pid, slot in reserved.items() if pid in ris}
+            # Without a spot kept: into any open spot (or a lower-priority watcher's) if he starts.
+            ris_reserved = {pid: reserved.get(pid, watch.ANY_SLOT) for pid in candidates if pid in ris}
             wanted = _ris_watchers(lg, team_id, date, players, ris_reserved, bench_if_not)
             entry["warnings"] += watch.sync_auto(lg["league_id"], date, wanted)
         entry["watchers"] = [{k: w.get(k) for k in ("id", "player_id", "player_name", "slot", "bench_id", "bench_name",
                                                     "trigger", "trigger_name", "trigger_team", "also", "state", "auto",
-                                                    "permanent", "every_min")}
+                                                    "permanent", "every_min", "priority", "game_start")}
                              for w in watch.for_lineup(lg["league_id"], date)]
         entry["permanent"] = watch.permanent(lg["league_id"])
         entry["empty"] = read["form"].get("empty", [])
         entry["players"] = []
         lineup_ease = _lineup_ease(players, lg["league_id"])
+        tipoff = {}
+        try:
+            for team in {p["nba_team"] for p in players if p["playing"]}:
+                start, _ = watch.game_start(team, date)
+                tipoff[team] = start.isoformat() if start else None
+        except Exception as e:  # ESPN unreachable: the plan still works, without game times
+            entry["warnings"].append(f"No game times (ESPN's scoreboard: {e})")
         for p in players:
             key = _normalize_name(names.to_stats_name(p["name"]))
             entry["players"].append(
@@ -1617,7 +1662,7 @@ def balance_plans(date: str | None) -> dict:
                                    "nba_team")}
                 | {"options": p.get("options") or [], "z": round(p["z"] / len(Z_CATS), 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
                    "price": price.get(key), "punt_price": punt_price.get(key) if punts else None,
-                   "ease": lineup_ease.get(p["player_id"])})
+                   "ease": lineup_ease.get(p["player_id"]), "tipoff": tipoff.get(p["nba_team"]) if p["playing"] else None})
         if h2h:
             entry["slots"] = [
                 {"slot": s, "count": n, "played": None, "max": None, "today": result_plan["games"].get(s, 0)}

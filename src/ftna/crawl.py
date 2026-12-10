@@ -54,7 +54,8 @@ def watch_moves(form: dict, watch: dict) -> dict[str, str]:
     it was empty and a spot of that position is still empty, nobody moves out; a player a lower-priority
     watcher put there (may_bench) is benched. Otherwise, and always for ANY_SLOT, place_player finds him a
     spot: an empty one, by moving players with a game between spots, or by benching a player without a
-    game today, never one who plays. Empty if he's already there (or, for ANY_SLOT, already active).
+    game today, never one who plays (but bumpable: players lower-priority watchers put in today, benched if
+    nothing else fits). Empty if he's already there (or, for ANY_SLOT, already active).
     """
     by_id = {p["player_id"]: p for p in form["players"]}
     me = by_id.get(watch["player_id"])
@@ -68,7 +69,12 @@ def watch_moves(form: dict, watch: dict) -> dict[str, str]:
     if me["locked"]:
         raise ValueError(f"{me['name']}'s game has started, so he can't be moved")
     if slot == "BN":  # the watcher's action is benching him
-        return {me["player_id"]: "BN"}
+        moves = {me["player_id"]: "BN"}
+        # Undoing a watcher that moved him in: the player it benched for him goes back into his spot.
+        back = by_id.get(watch.get("restore_id") or "")
+        if back and back["slot"] == "BN" and not back["locked"] and me["slot"] in (back.get("options") or []):
+            moves[back["player_id"]] = me["slot"]
+        return moves
     if slot != ANY_SLOT:
         out = by_id.get(watch.get("bench_id") or "")
         # Or a player a lower-priority watcher put in that spot: this watcher wins over it.
@@ -84,7 +90,8 @@ def watch_moves(form: dict, watch: dict) -> dict[str, str]:
         if bench is None and slot in form.get("empty", []):
             return {me["player_id"]: slot}
     return place_player(form, me["player_id"], prefer=None if slot == ANY_SLOT else slot,
-                        protected=watch.get("protected", []), reserve=watch.get("reserve", []))
+                        protected=watch.get("protected", []), reserve=watch.get("reserve", []),
+                        bumpable=watch.get("bumpable", []))
 
 
 INACTIVE_SLOTS = {"BN", "IL", "IL+", "NA"}
@@ -102,7 +109,7 @@ class NoSpot(ValueError):
 
 
 def place_player(form: dict, player_id: str, prefer: str | None = None, protected: list[str] | None = None,
-                 reserve: list[str] | None = None) -> dict[str, str]:
+                 reserve: list[str] | None = None, bumpable: list[str] | None = None) -> dict[str, str]:
     """Moves that put the player into an active spot he can play, as {player_id: slot}.
 
     Every unlocked active spot is open to a new arrangement: players with a game today (and those
@@ -111,6 +118,8 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
     a move costs 1, benching a player without a game costs 3), then his preferred position.
     reserve: other players (on BN, waiting for their own watcher) to keep a spot open for, in priority
     order: as many of them as still fit, dropping the last first; nobody is moved for them now.
+    bumpable: players lower-priority watchers put in today, best priority first: benched (even with a game) only
+    when he fits no other way, the last (lowest priority) first.
     Raises NoSpot if he can't be fitted without benching a player who plays today.
     """
     by_id = {p["player_id"]: p for p in form["players"]}
@@ -121,7 +130,8 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
     spots += [(None, s) for s in form.get("empty", []) if s not in INACTIVE_SLOTS]
     active = [p for p in form["players"] if p["slot"] not in INACTIVE_SLOTS and not p["locked"]
               and p["player_id"] != player_id]
-    must = [p for p in active if plays_today(p) or p["player_id"] in (protected or [])]
+    bump = set(bumpable or []) - set(protected or [])
+    must = [p for p in active if (plays_today(p) and p["player_id"] not in bump) or p["player_id"] in (protected or [])]
     optional = {p["player_id"] for p in active} - {p["player_id"] for p in must}
     waiting = [by_id[i] for i in reserve or [] if i in by_id and i != player_id and by_id[i]["slot"] in INACTIVE_SLOTS
                and not by_id[i]["locked"]]
@@ -135,6 +145,9 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
             c += 0.25
         if holder in optional:
             c += 3.0  # that spot's player (no game today) goes to the bench
+            if holder in bump and plays_today(by_id[holder]):
+                # a lower-priority watcher's player with a game: only when nothing else fits, the lowest first
+                c += 100.0 + 10.0 * (len(bumpable) - bumpable.index(holder))
         return c
 
     def solve(people: list[tuple[dict, bool]]) -> list[int] | None:
@@ -159,10 +172,16 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
         found = go(0, 0)
         return None if found is None else found[1]
 
-    base = [(me, False)] + [(p, False) for p in must]
+    # First without benching a lower-priority watcher's player who has a game (room kept for waiting players only
+    # this way); only if he fits no other way may one go.
+    bumped = [p for p in active if p["player_id"] in bump and plays_today(p) and p not in must]
     assign = None
-    for n in range(len(waiting), -1, -1):  # keep room for as many waiting players as fit, by priority
-        assign = solve(base + [(p, True) for p in waiting[:n]])
+    for base, tries in (([(me, False)] + [(p, False) for p in must + bumped], range(len(waiting), -1, -1)),
+                        ([(me, False)] + [(p, False) for p in must], [0] if bumped else [])):
+        for n in tries:  # keep room for as many waiting players as fit, by priority
+            assign = solve(base + [(p, True) for p in waiting[:n]])
+            if assign is not None:
+                break
         if assign is not None:
             break
     if assign is None:
@@ -170,10 +189,11 @@ def place_player(form: dict, player_id: str, prefer: str | None = None, protecte
         raise NoSpot(f"no spot for {me['name']}: every spot he can play ({eligible}) is held by a player "
                          "with a game today or locked")
     moves = {}
+    placed = {p["player_id"] for p, _ in base}
     for (p, _), k in zip(base, assign):
         if spots[k][1] != p["slot"] or p["player_id"] == player_id:
             moves[p["player_id"]] = spots[k][1]
-        if spots[k][0] in optional:  # a player without a game whose spot was taken goes to the bench
+        if spots[k][0] in optional and spots[k][0] not in placed:  # his spot was taken (no game, or bumped): to the bench
             moves[spots[k][0]] = "BN"
     return moves
 

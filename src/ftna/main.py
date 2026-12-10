@@ -183,11 +183,12 @@ def remove_permanent_watcher(league_id: str, player_id: str):
 
 class ReorderBody(BaseModel):
     step: int  # -1 up (wins more), 1 down
+    among: list[str] | None = None  # only past these watchers of its lineup (Set lineups: those moving a player in)
 
 
 @app.post("/api/watchers/{watch_id}/reorder")
 def reorder_watcher(watch_id: str, body: ReorderBody):
-    return watch.reorder(watch_id, body.step)
+    return watch.reorder(watch_id, body.step, body.among)
 
 
 @app.post("/api/watchers/{watch_id}/remove")

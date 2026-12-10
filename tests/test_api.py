@@ -268,7 +268,8 @@ def test_watcher_list_and_management(client, monkeypatch):
     assert client.post("/api/watchers/w1/reorder", json={"step": "up"}).status_code == 422
     assert client.post("/api/watchers/w1/remove").json() == []
     assert client.post("/api/watchers/clear-past").json() == []
-    assert (reorder, remove, clear_past) == ([("w1", -1)], [("w1",)], [()])
+    assert client.post("/api/watchers/w1/reorder", json={"step": 1, "among": ["w2"]}).status_code == 200
+    assert (reorder, remove, clear_past) == ([("w1", -1, None), ("w1", 1, ["w2"])], [("w1",)], [()])
 
 
 def test_autobench_il_pick(client, monkeypatch):

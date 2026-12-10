@@ -54,6 +54,9 @@ _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 FETCH_RETRY_S = 90  # ask the extension again if a page it was given hasn't come back by then
 ACTIVE = ("watching", "triggered", "sending")
 FINAL = ("done", "failed", "skipped", "expired")  # ended: shown in the archive, then removed
+# "placed": moved its player in and keeps checking its conditions until his game starts (then "done"); if they stop
+# holding it benches him again ("undo" set while triggered / sending) and goes back to watching.
+PLACED = ("placed", "done")  # its player was moved in
 ARCHIVE_H = 24  # hours an ended watcher stays in the archive
 TICK_S = 20
 MAX_CONDITIONS = 5
@@ -231,6 +234,29 @@ def describe(w: dict) -> str:
     return " or ".join(_describe_group(g, len(gs) > 1) for g in gs)
 
 
+def _keeps_checking(w: dict) -> bool:
+    """A watcher moving a player in keeps its conditions until tip-off (roster-if-starting's have their own bench watcher)."""
+    return w["slot"] != "BN" and w.get("auto") != "ris"
+
+
+def _undo_if_unmet(w: dict, news: str) -> None:
+    """A placed watcher whose conditions no longer hold (no group holds in full): bench its player again."""
+    if any(all(c.get("met") for c in g) for g in groups(w)):
+        return
+    w["state"] = "triggered"
+    w["undo"] = True
+    _log(w, f"{news}; {describe(w)} no longer holds, benching {w['player_name']} again"
+            + (f" and putting {w['bench_name']} back" if w.get("bench_name") else ""))
+
+
+def _react(w: dict, was: bool | None, met: bool, news: str) -> None:
+    """A condition was just checked: a watching watcher may act, a placed one may undo."""
+    if w["state"] == "watching" and (met or was):
+        _fire_if_all_met(w, news)
+    elif w["state"] == "placed" and was and not met:
+        _undo_if_unmet(w, news)
+
+
 def _fire_if_all_met(w: dict, news: str) -> None:
     """``news``: what the check that just ran found. The watcher triggers once every condition holds."""
     conds = conditions(w)
@@ -295,7 +321,7 @@ def watchers() -> list[dict]:
 
 OUT_MARKS = TRIGGERS["out"]
 VERIFY_BEFORE = timedelta(minutes=30)  # teams confirm starting lineups about this long before tip-off
-LIVE = ("watching", "triggered", "sending", "done")  # watchers whose change can still happen or has happened
+LIVE = ("watching", "triggered", "sending", "placed", "done")  # watchers whose change can still happen or has happened
 
 
 def _hm(t: datetime) -> str:
@@ -424,7 +450,7 @@ def check(w: dict) -> dict:
     with _lock:
         clashes = [(o, why) for o in _group(w) if (why := _clash(w, o))]
         conflicts = [{"id": o["id"], "text": f"{describe(o)} → {_move_text(o)}: {why}"
-                      + (" (already done)" if o["state"] == "done" else "")} for o, why in clashes]
+                      + (" (already done)" if o["state"] in PLACED else "")} for o, why in clashes]
         scenarios = _scenarios(w, start, deadline, clashes, False)
     return {"errors": errors, "warnings": warnings, "conflicts": conflicts,
             "deadline": deadline.isoformat() if deadline else None, "scenarios": scenarios}
@@ -467,7 +493,7 @@ def _scenarios(w: dict, start: datetime | None, deadline: datetime | None, clash
             out.append(f"If {_describe_group(g, False)}"
                        + (" (all at their latest checks)" if len(g) > 1 else "") + f" → it {move}.")
         if len(gs) > 1:
-            out.append("Any one of those is enough; it acts once, on the first that holds.")
+            out.append("Any one of those is enough; it acts on the first that holds.")
         if any(len(g) > 1 for g in gs):
             out.append("Conditions joined by \"and\" must hold together: one that stops holding (e.g. back to healthy) "
                        "has to hold again.")
@@ -479,10 +505,16 @@ def _scenarios(w: dict, start: datetime | None, deadline: datetime | None, clash
         out.append(f"If that spot has been filled since, it fits {me} in like \"any open spot\" (below).")
     if w["slot"] != "BN":
         out.append("Any open spot: an empty spot he can play; else it moves players with a game between spots to make "
-                   "room, or benches a player without a game that day. Never a player who plays. Fewest changes win.")
+                   "room, or benches a player without a game that day. Never a player who plays, except one a lower-priority "
+                   "watcher put in, when nothing else fits. Fewest changes win.")
         out.append(f"If there's no such spot, nothing is sent: it keeps watching and tries again when its conditions hold "
                    f"at a later check, until {until}.")
         out.append(f"If {me} is already in an active spot by then, nothing is sent.")
+        if _keeps_checking(w):
+            out.append(f"Once he's in, it keeps checking until {until}: if none of the above holds any more (e.g. the "
+                       "player ruled out is upgraded), it benches him again"
+                       + (f", puts {w['bench_name']} back in {w['slot']}" if w.get("bench_name") else "")
+                       + ", and watches again (it can move him in again).")
     if start and deadline and deadline != start:
         out.append(f"{w['bench_name']}'s game starts first: once it does he's locked in {w['slot']}, so the watcher stops then.")
     out.append(f"If nothing holds by {until}, it ends and nothing changes (it moves to the archive).")
@@ -504,7 +536,7 @@ def listing() -> list[dict]:
     with _lock:
         out = []
         for w in _load():
-            clashes = [(o, why) for o in _group(w) if (why := _clash(w, o))] if w["state"] in ACTIVE else []
+            clashes = [(o, why) for o in _group(w) if (why := _clash(w, o))] if w["state"] in (*ACTIVE, "placed") else []
             said = _scenarios(w, datetime.fromisoformat(w["game_start"]), _deadline(w), clashes, True)
             if w["state"] in FINAL:
                 ended = {"done": "made its change", "failed": "failed", "skipped": "was skipped (a higher-priority watcher won)",
@@ -569,14 +601,17 @@ def _renumber(w: dict) -> None:
         o["priority"] = i
 
 
-def reorder(watch_id: str, step: int) -> list[dict]:
-    """Move a watcher up (step -1, it wins more) or down among its lineup's watchers."""
+def reorder(watch_id: str, step: int, among: list[str] | None = None) -> list[dict]:
+    """Move a watcher up (step -1, it wins more) or down among its lineup's watchers: past the next one, or with
+    among (watcher ids of its lineup, e.g. only those moving a player in), past the next one of those."""
     with _lock:
         w = next((x for x in _load() if x["id"] == watch_id), None)
         if w is None:
             raise KeyError(f"No watcher {watch_id}")
         _renumber(w)
         group = sorted([w, *_group(w)], key=_priority)
+        if among is not None:
+            group = [o for o in group if o["id"] in among or o is w]
         i = group.index(w)
         j = i + (1 if step > 0 else -1)
         if 0 <= j < len(group):
@@ -619,7 +654,9 @@ def sync_auto(league_id: str, date: str, wanted: list[dict]) -> list[str]:
             new = want.get(key(w))
             if new and new["slot"] == w["slot"] and (new.get("bench_id") or "") == (w.get("bench_id") or ""):
                 keep.add(key(w))
-        stale = [w["id"] for w in mine if w["state"] == "watching" and key(w) not in keep]
+        # A changed one is replaced in place (keeping its priority); one no longer wanted goes.
+        changed = {key(w): w["id"] for w in mine if w["state"] == "watching" and key(w) not in keep and key(w) in want}
+        stale = [w["id"] for w in mine if w["state"] == "watching" and key(w) not in keep and key(w) not in want]
         if stale:
             _load()[:] = [w for w in _load() if w["id"] not in stale]
             _save()
@@ -628,7 +665,13 @@ def sync_auto(league_id: str, date: str, wanted: list[dict]) -> list[str]:
         if k in keep or k in settled:
             continue
         try:
-            add({**w, "auto": "ris"}, place="last")
+            if k in changed:
+                try:
+                    add({**w, "auto": "ris", "replaces": changed[k]})
+                except ValueError:  # now clashes with another: behind it
+                    add({**w, "auto": "ris", "replaces": changed[k]}, place="last")
+            else:
+                add({**w, "auto": "ris"}, place="last")
         except ValueError as e:
             what = "bench-if-not-starting" if w["slot"] == "BN" else "starting"
             problems.append(f"{w['player_name']}: no {what} watcher ({e})")
@@ -1083,8 +1126,7 @@ def page(watch_id: str, http_status: int, html: str, error: str = "") -> None:
             else:
                 c["last_status"] = status or "healthy"
                 was, c["met"] = c.get("met"), status in TRIGGERS[c["trigger"]]
-                if w["state"] == "watching" and (c["met"] or was):
-                    _fire_if_all_met(w, f"Yahoo shows {c['trigger_name']} as {status or 'healthy'}")
+                _react(w, was, c["met"], f"Yahoo shows {c['trigger_name']} as {status or 'healthy'}")
         _save()
 
 
@@ -1109,9 +1151,21 @@ def _follow_run(w: dict) -> None:
         w["state"] = "watching"
         w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
         _log(w, f"{result['message']}; watching again until {_hm(_deadline(w))} in case a spot opens")
-    elif result is not None:
-        _finish(w, "done" if result["state"] == "changed" else "failed")
+    elif result is not None and w.pop("undo", False):
+        if result["state"] == "changed":
+            # Back to watching: if its conditions hold again before tip-off it moves him in again.
+            w["state"] = "watching"
+            w["next_check"] = 0
+        else:  # still in: tried again at the next check that finds the conditions unmet
+            w["state"] = "placed"
         _log(w, result["message"])
+    elif result is not None:
+        if result["state"] == "changed" and _keeps_checking(w) and datetime.now(ET) < _deadline(w):
+            w["state"] = "placed"
+            _log(w, f"{result['message']}; its conditions are still checked until {_hm(_deadline(w))}")
+        else:
+            _finish(w, "done" if result["state"] == "changed" else "failed")
+            _log(w, result["message"])
 
 
 def _check_lineup(w: dict, lineups: dict | Exception) -> None:
@@ -1132,9 +1186,8 @@ def _check_lineup(w: dict, lineups: dict | Exception) -> None:
             continue
         # A verified lineup that doesn't match keeps it watching until the game starts: it can still change (late scratch).
         was, c["met"] = c.get("met"), starts == (c["trigger"] == "starts")
-        if w["state"] == "watching" and (c["met"] or was):
-            _fire_if_all_met(w, f"BasketballMonster's verified lineup: {c['trigger_name']} "
-                                + ("is starting" if starts else "isn't starting"))
+        _react(w, was, c["met"], f"BasketballMonster's verified lineup: {c['trigger_name']} "
+                                 + ("is starting" if starts else "isn't starting"))
 
 
 def _deadline_reason(w: dict) -> str:
@@ -1144,7 +1197,7 @@ def _deadline_reason(w: dict) -> str:
 
 
 def _tick() -> None:
-    due = lambda w: w["state"] == "watching" and time.time() >= w.get("next_check", 0)  # noqa: E731
+    due = lambda w: w["state"] in ("watching", "placed") and time.time() >= w.get("next_check", 0)  # noqa: E731
     reads_bbm = lambda w: any(c["trigger"] in LINEUP_TRIGGERS for c in conditions(w))  # noqa: E731
     lineups: dict | Exception = {}
     if any(due(w) and reads_bbm(w) for w in watchers()):  # download outside the lock: other requests wait on it
@@ -1160,6 +1213,10 @@ def _tick() -> None:
                     _finish(w, "expired")
                     _log(w, f"{_deadline_reason(w)}; {describe(w)} didn't happen, nothing changed")
                     changed = True
+                elif w["state"] == "placed" and datetime.now(ET) >= _deadline(w):
+                    _finish(w, "done")
+                    _log(w, f"{_deadline_reason(w)}; {w['player_name']} stays in")
+                    changed = True
                 elif due(w):
                     w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
                     for c in conditions(w):
@@ -1172,6 +1229,11 @@ def _tick() -> None:
                     _follow_run(w)
                     changed = True
                 elif w["state"] == "triggered" and datetime.now(ET) >= _deadline(w):
+                    if w.pop("undo", False):  # too late to bench him again: he plays
+                        _finish(w, "done")
+                        _log(w, f"{_deadline_reason(w)} before he could be benched again; {w['player_name']} stays in")
+                        changed = True
+                        continue
                     _finish(w, "failed")
                     _log(w, f"{_deadline_reason(w)} before the extension made the change (is Chrome open?)")
                     changed = True
@@ -1207,7 +1269,7 @@ def poll() -> dict:
                 t["sent"] = time.time()
                 fetches.append({"id": test_id, "url": yp.team_players_url(t["league_id"], t["team"])})
         for w in _load():
-            if w["state"] != "watching":
+            if w["state"] not in ("watching", "placed"):
                 continue
             for i, c in enumerate(conditions(w)):
                 if c.get("fetch_due") and time.time() - c.get("fetch_sent", 0) > FETCH_RETRY_S:
@@ -1221,8 +1283,17 @@ def poll() -> dict:
             if w["league_id"] in seen:
                 continue
             group = _group(w)
+            if w.get("undo"):  # its conditions stopped holding: bench him, and put back the player he replaced
+                seen.add(w["league_id"])
+                w["state"] = "sending"
+                w["sent_at"] = time.time()
+                _log(w, "the extension is benching him again")
+                lineups.append({"league_id": w["league_id"], "team_id": w["team_id"], "date": w["date"], "watch": {
+                    "player_id": w["player_id"], "slot": "BN", "bench_id": "", "restore_id": w.get("bench_id") or "",
+                    "protected": [], "may_bench": [], "bumpable": [], "reserve": []}})
+                continue
             # A higher-priority watcher that already made a clashing change wins: skip this one.
-            winner = next((o for o in group if o["state"] == "done" and _priority(o) < _priority(w) and _clash(w, o)), None)
+            winner = next((o for o in group if o["state"] in PLACED and _priority(o) < _priority(w) and _clash(w, o)), None)
             if winner is not None:
                 _finish(w, "skipped")
                 _log(w, f"skipped: a higher-priority watcher already did {_move_text(winner)} ({_clash(w, winner)})")
@@ -1231,7 +1302,7 @@ def poll() -> dict:
             w["state"] = "sending"
             w["sent_at"] = time.time()
             _log(w, "the extension is sending the change to Yahoo")
-            done = [o for o in group if o["state"] == "done" and o["slot"] != "BN" and o["player_id"] != w["player_id"]]
+            done = [o for o in group if o["state"] in PLACED and o["slot"] != "BN" and o["player_id"] != w["player_id"]]
             # Players still waiting for their own "any open spot" watcher: keep room for them, by priority.
             waiting = [o["player_id"] for o in sorted(group, key=_priority) if o["slot"] == ANY_SLOT
                        and o["state"] in ACTIVE and o["player_id"] != w["player_id"]]
@@ -1241,6 +1312,8 @@ def poll() -> dict:
                 "protected": [o["player_id"] for o in done if _priority(o) < _priority(w)],
                 # players lower-priority watchers put into this spot: this one may bench them
                 "may_bench": [o["player_id"] for o in done if _priority(o) > _priority(w) and o["slot"] == w["slot"]],
+                # any player a lower-priority watcher put in: benched only if this one's player fits no other way
+                "bumpable": [o["player_id"] for o in sorted(done, key=_priority) if _priority(o) > _priority(w)],
                 "reserve": list(dict.fromkeys(waiting)),
             }})
         ab_fetches, ab_lineups = _ab_poll(seen, may_send)

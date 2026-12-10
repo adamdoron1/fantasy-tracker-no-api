@@ -625,6 +625,29 @@ def test_punt_fit_uses_punts_set_by_hand_over_the_rules(pool: None, monkeypatch:
 
 # --- roster-if-starting watchers ------------------------------------------------------------
 
+def _lineup_player(pid: str, z: float, dnr: bool = False) -> dict:
+    return {"player_id": pid, "name": pid, "slot": "BN", "options": ["Util", "BN"], "locked": False,
+            "playing": True, "out": False, "z": z, "dnr": dnr}
+
+
+@pytest.mark.parametrize(("utils", "kept"), [(3, []), (4, ["w2"]), (5, ["w2", "w1"])])
+def test_watcher_players_only_get_spots_the_others_leave(utils: int, kept: list[str]):
+    """Everyone without a watcher plays first; a waiting watcher player gets a spot kept only from what's left, by
+    priority (w2 before w1 here although w1 has the higher z)."""
+    players = [_lineup_player(f"r{i}", 1.0) for i in range(3)] + [_lineup_player("w1", 9, True), _lineup_player("w2", 5, True)]
+    plan, got = services._plan_keeping_spots(players, ["w2", "w1"], {"Util": utils, "BN": 5}, None)
+    assert got == kept
+    assert all(plan["assign"][f"r{i}"] == "Util" for i in range(3))
+    assert {pid for pid in ("w1", "w2") if plan["assign"][pid] == "Util"} == set(kept)
+
+
+def test_watcher_order_is_each_players_best_priority_of_his_waiting_watchers():
+    w = lambda pid, prio, **kw: {"league_id": "L", "date": "d", "player_id": pid, "state": "watching", "slot": "ANY",  # noqa: E731
+                                 "priority": prio, **kw}
+    watchers = [w("1", 3), w("1", 1, auto="ris", slot="C"), w("2", 2), w("3", 4, slot="BN"), w("4", 5, state="done")]
+    assert services._watcher_order(watchers, "L", "d") == {"1": 1, "2": 2}
+
+
 def test_ris_watchers_move_in_reserved_and_bench_if_not_starting():
     players = [{"player_id": "11", "name": "Al Pha", "nba_team": "BOS", "status": ""},
                {"player_id": "22", "name": "Be Ta", "nba_team": "NYK", "status": "GTD"}]

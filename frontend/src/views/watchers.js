@@ -9,6 +9,7 @@ const STATES = {
   watching: "Watching",
   triggered: "Triggered: waiting for the extension",
   sending: "Sending to Yahoo",
+  placed: "Moved in: conditions still checked until tip-off",
   done: "Done",
   failed: "Failed",
   skipped: "Skipped (a higher-priority watcher won)",
@@ -61,6 +62,11 @@ export async function render(el, { leagueId, league }) {
     + "with a game between spots if that makes room, or benching a player without a game today; never one who plays. "
     + "If there's no such spot yet, nothing is sent: it keeps watching and tries again at its next check, until its game starts. "
     + "Several \"any open spot\" watchers keep room for each other where possible, else the higher priority goes first. "
+    + "With no other room, a watcher benches a player a lower-priority watcher put in today (the lowest first), even one who plays. "
+    + "Set lineups plans everyone without a watcher first; only the spots left over are kept empty for watchers' players, "
+    + "by priority (the ↑↓ arrows here). "
+    + "After moving a player in it keeps checking its conditions until his game starts: if they stop holding "
+    + "(e.g. the injured player is upgraded), it benches him again, puts back the player he replaced, and watches again. "
     + "It stops when your player's game starts. It needs the "
     + "backend running and Chrome open with the extension; the computer must stay awake.");
 
@@ -155,7 +161,7 @@ export async function render(el, { leagueId, league }) {
   const quickOut = h("div");
   let quickSpot = {}; // player_id -> chosen spot index (or "BN"), kept across redraws
   function drawRoster(watchList) {
-    const live = new Set(["watching", "triggered", "sending"]);
+    const live = new Set(["watching", "triggered", "sending", "placed"]);
     const startsWatcher = (p) => watchList.find((w) => w.league_id === leagueId && w.date === lineup.date
       && w.trigger === "starts" && !w.also?.length && w.player_id === p.player_id && w.trigger_name === p.name
       && (live.has(w.state) || w.state === "done"));
@@ -167,7 +173,7 @@ export async function render(el, { leagueId, league }) {
           h("input", { type: "checkbox", checked: true, disabled: !live.has(w.state), onchange: async () => {
             await post(`/api/watchers/${w.id}/remove`);
             drawList();
-          } }), ` → ${target(w)}${w.bench_name ? ` (${w.bench_name} out)` : ""}${w.state === "done" ? " ✓" : ""}`);
+          } }), ` → ${target(w)}${w.bench_name ? ` (${w.bench_name} out)` : ""}${["done", "placed"].includes(w.state) ? " ✓" : ""}`);
       }
       if (ACTIVE.has(p.slot)) return ""; // already in an active spot: nothing to move him into
       if (lineup.date !== todayET()) return h("span", { class: "muted", title: "This lineup isn't today's: refresh from Yahoo first" }, "refresh first");

@@ -188,6 +188,28 @@ def test_place_player_keeps_room_for_reserved_players_by_priority() -> None:
     assert cr.place_player(f, "me", reserve=["w2", "w1"]) == {"me": "SG"}
 
 
+def test_place_player_bumps_a_lower_priority_watchers_player_only_when_nothing_else_fits() -> None:
+    f = form(player("me", "BN", ["PG", "SG", "BN"]),
+             player("lo1", "PG", ["PG", "BN"]), player("lo2", "SG", ["SG", "BN"]))
+    with pytest.raises(cr.NoSpot):  # both have a game: never benched without bumpable
+        cr.place_player(f, "me")
+    # Best priority first: the last (lo2) goes.
+    assert cr.place_player(f, "me", bumpable=["lo1", "lo2"]) == {"me": "SG", "lo2": "BN"}
+    assert cr.place_player(f, "me", bumpable=["lo2", "lo1"]) == {"me": "PG", "lo1": "BN"}
+    # An empty spot or a player without a game goes first.
+    f2 = form(*f["players"], empty=["SG"])
+    assert cr.place_player(f2, "me", bumpable=["lo1"]) == {"me": "SG"}
+    f3 = form(player("me", "BN", ["PG", "SG", "BN"]), player("lo1", "PG", ["PG", "BN"]),
+              player("idle", "SG", ["SG", "BN"], opponent=""))
+    assert cr.place_player(f3, "me", bumpable=["lo1"]) == {"me": "SG", "idle": "BN"}
+
+
+def test_place_player_never_bumps_to_keep_room_for_waiting_players() -> None:
+    f = form(player("me", "BN", ["PG", "SG", "BN"]), player("lo", "PG", ["PG", "BN"]),
+             player("w", "BN", ["SG", "BN"]), empty=["SG"])
+    assert cr.place_player(f, "me", bumpable=["lo"], reserve=["w"]) == {"me": "SG"}
+
+
 # --- watch_moves ----------------------------------------------------------------------------------------
 
 def test_watch_moves_refuses_a_player_no_longer_on_the_roster() -> None:
@@ -213,6 +235,13 @@ def test_watch_moves_refuses_protected_or_locked_players() -> None:
 def test_watch_moves_bench_target_benches_the_player() -> None:
     f = form(player("me", "PG", ["PG", "BN"]))
     assert cr.watch_moves(f, {"player_id": "me", "slot": "BN"}) == {"me": "BN"}
+
+
+def test_watch_moves_undo_benches_him_and_puts_back_the_player_he_replaced() -> None:
+    f = form(player("me", "PG", ["PG", "BN"]), player("back", "BN", ["PG", "SG", "BN"]))
+    assert cr.watch_moves(f, {"player_id": "me", "slot": "BN", "restore_id": "back"}) == {"me": "BN", "back": "PG"}
+    f = form(player("me", "PG", ["PG", "BN"]), player("back", "SG", ["PG", "SG", "BN"]))  # already back in: left alone
+    assert cr.watch_moves(f, {"player_id": "me", "slot": "BN", "restore_id": "back"}) == {"me": "BN"}
 
 
 def test_watch_moves_benches_the_chosen_player_even_if_he_plays() -> None:

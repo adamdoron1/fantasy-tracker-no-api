@@ -59,7 +59,7 @@ extension (the Yahoo API is closed). See README.md for the flow.
   {team_id, categories}`: None = rules, [] = punts nothing). They also give Standings' Punt $ column and the team breakdown's Punt $.
 - Set lineups shows each player's Actual $ (`lineup_prices(actual=True)`; Standings' Roster $ still uses Blend $) next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
-  planned first (z + `RESERVE_Z`) into an active spot he's eligible for, which is then left empty while he waits on BN;
+  given an active spot he's eligible for if one is left over (see below), which is then left empty while he waits on BN;
   each plan (`/api/balance`, today or later) keeps auto watchers (`auto: "ris"`, `watch.sync_auto`, built by
   `services._ris_watchers`): one moves him into that spot once he's in a verified starting lineup, the other benches
   him if the verified lineup doesn't have him (also after he was moved in; then he stays on BN that day).
@@ -76,6 +76,13 @@ extension (the Yahoo API is closed). See README.md for the flow.
   over its template (`add_permanent` keeps the id, so a day whose watcher already acted gets no second one).
   The plan holds a player some watcher (not ris) is still waiting to move in on BN (`services._held_for_watchers`), with an active
   spot kept empty as for roster-if-starting unless the watcher benches a chosen player; the day's permanent watchers are made first.
+  Kept spots come only from what's left (`services._plan_keeping_spots`): everyone without a watcher is planned first, then each
+  waiting player in watcher priority (`_watcher_order`, the Watchers tab's ↑↓) gets a spot if nobody planned loses his; the rest
+  wait on BN with a warning (a ris one gets an ANY "starts" watcher; `sync_auto` replaces a changed ris watcher keeping its priority).
+  At run time a watcher that fits nowhere else benches a lower-priority watcher's player (`bumpable` → `place_player`, lowest
+  priority first; never to keep room for others); one moved in and benched again stays on BN in the plan.
+  Set lineups' green rows show those watchers' priority with ↑↓ (`/api/watchers/{id}/reorder` with `among`: past the next
+  watcher moving a player in, over bench ones); the Game column shows each player's tip-off (`tipoff`, ESPN, the viewer's time).
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every
@@ -97,6 +104,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   each "or"); it triggers once one group holds in full. In `check`, a lineup condition that can never hold in time is an error only
   if every group has one (else a warning). ⓘ: `watch._scenarios` explains each case in words; `/api/watchers` (`watch.listing`)
   and `check` return them as `scenarios` (forms: `watchform.explainButton`).
+  Kept conditions: a watcher moving a player in (not BN, not ris) goes to `placed` after its change, still checked until its
+  deadline (then `done`; `PLACED` = both count as moved in for priorities); if no group holds any more (`_react` →
+  `_undo_if_unmet`) it's triggered with `undo`: the lineup job benches him (`watch_moves` with `restore_id` puts the player he
+  replaced back) and it goes back to watching.
   Archive: a watcher that ends (`watch.FINAL`: done/failed/skipped/expired; `_finish` stamps `ended`) shows in the tab's
   Archive table and `_tick` removes it `ARCHIVE_H` (24) hours later (`_purge_archive`; ended ones without a stamp get one then).
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend

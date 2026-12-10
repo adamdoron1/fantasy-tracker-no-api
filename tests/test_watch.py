@@ -300,6 +300,14 @@ def test_reorder_swaps_priorities_within_the_lineup():
     assert {w["id"]: w["priority"] for w in saved()} == {"a": 2, "b": 1, "x": 1}
 
 
+def test_reorder_among_skips_the_other_watchers():
+    """Set lineups' arrows move a "move in" watcher past the next such one, over a bench watcher in between."""
+    watch._load().extend([stored("a", "watching", 1, slot="ANY"), stored("bn", "watching", 2, player_id="6021", slot="BN"),
+                          stored("c", "watching", 3, player_id="9999", slot="ANY")])
+    watch.reorder("c", -1, among=["a", "c"])
+    assert {w["id"]: w["priority"] for w in saved()} == {"c": 1, "bn": 2, "a": 3}
+
+
 # --- run time: one run per league, protected / may_bench / skipped ---------------------------
 
 def test_lower_priority_watcher_never_moves_what_a_higher_one_placed():
@@ -320,7 +328,17 @@ def test_higher_priority_watcher_may_bench_what_a_lower_one_placed():
     ])
     run = watch.poll()["lineups"]
     assert run[0]["watch"] == {"player_id": "p1", "slot": "PG", "bench_id": "", "protected": [],
-                               "may_bench": ["p2"], "reserve": []}
+                               "may_bench": ["p2"], "bumpable": ["p2"], "reserve": []}
+
+
+def test_any_spot_watcher_may_bump_every_lower_priority_watchers_player_lowest_last():
+    watch._load().extend([
+        stored("hi", "triggered", 1, player_id="p1", slot="ANY"),
+        stored("lo", "done", 3, player_id="p3", slot="ANY"),
+        stored("mid", "done", 2, player_id="p2", slot="C"),
+    ])
+    w = watch.poll()["lineups"][0]["watch"]
+    assert w["bumpable"] == ["p2", "p3"] and w["protected"] == []
 
 
 def test_lower_priority_watcher_after_a_clashing_higher_one_is_skipped():
@@ -382,7 +400,57 @@ def test_sent_change_is_recorded_done_once_the_run_ends():
     watch.crawl.status = CrawlState(state="done", started_at=_clock.time() - 20)
     watch.crawl.lineup_results = {LEAGUE: {"state": "changed", "message": "Test League: moved Jalen Brunson to PG"}}
     watch._tick()
-    assert by_id("w")["state"] == "done" and by_id("w")["log"][-1].endswith("moved Jalen Brunson to PG")
+    # Moving a player in: its conditions are still checked until tip-off.
+    assert by_id("w")["state"] == "placed" and by_id("w")["log"][-1].endswith(
+        "moved Jalen Brunson to PG; its conditions are still checked until 19:00 ET")
+
+
+def test_sent_bench_change_is_recorded_done_once_the_run_ends():
+    watch._load().append(stored("w", "sending", 1, slot="BN", sent_at=_clock.time() - 30))
+    watch.crawl.status = CrawlState(state="done", started_at=_clock.time() - 20)
+    watch.crawl.lineup_results = {LEAGUE: {"state": "changed", "message": "Test League: benched Jalen Brunson"}}
+    watch._tick()
+    assert by_id("w")["state"] == "done"
+
+
+def run_ends(message: str, state: str = "changed") -> None:
+    watch.crawl.status = CrawlState(state="done", started_at=_clock.time() + 1)
+    watch.crawl.lineup_results = {LEAGUE: {"state": state, "message": message}}
+    watch._tick()
+
+
+def test_placed_watcher_benches_its_player_again_when_its_conditions_stop_holding_and_can_move_him_in_again():
+    page = fixture_text("watch_players_search.html")  # Tatum O
+    watch._load().append(stored("w", "placed", 1, met=True, bench_id="7", bench_name="Josh Hart"))
+    watch._tick()
+    assert watch.poll()["fetches"] == [{"id": "w", "url": yp.team_players_url(LEAGUE, "BOS")}]  # still checked
+    watch.page("w", 200, page)
+    assert by_id("w")["state"] == "placed"  # still out: nothing to do
+    watch.page("w", 200, page.replace(">O<", "><"))  # Tatum healthy again
+    w = by_id("w")
+    assert w["state"] == "triggered" and w["undo"] is True
+    assert w["log"][-1].endswith("Jayson Tatum is ruled out no longer holds, benching Jalen Brunson again and putting Josh Hart back")
+    (run,) = watch.poll()["lineups"]
+    assert run["watch"]["slot"] == "BN" and run["watch"]["restore_id"] == "7" and run["watch"]["player_id"] == "6044"
+    assert by_id("w")["state"] == "sending"
+    run_ends("Test League: lineup changed: Jalen Brunson → BN, Josh Hart → PG")
+    w = by_id("w")
+    assert w["state"] == "watching" and "undo" not in w
+    watch.page("w", 200, page)  # ruled out again: in again
+    assert by_id("w")["state"] == "triggered" and not by_id("w").get("undo")
+
+
+def test_placed_watcher_is_done_at_tip_off():
+    watch._load().append(stored("w", "placed", 1, met=True))
+    _clock.now = et(19, 1)
+    watch._tick()
+    assert by_id("w")["state"] == "done" and by_id("w")["log"][-1].endswith("Jalen Brunson stays in")
+
+
+def test_placed_watcher_counts_as_done_for_priorities():
+    watch._load().extend([stored("hi", "placed", 1, player_id="p1", slot="PG"),
+                          stored("lo", "triggered", 2, player_id="p2", slot="ANY")])
+    assert watch.poll()["lineups"][0]["watch"]["protected"] == ["p1"]
 
 
 def test_no_spot_sends_it_back_to_watching_and_it_tries_again_once_its_conditions_hold(bbm: list[int]):
@@ -732,6 +800,17 @@ def test_sync_auto_keeps_unchanged_watchers_and_replaces_moved_ones():
     assert now["starts"]["slot"] == "SG" and now["starts"]["id"] != ids["starts"]
     assert now["not_starting"]["id"] == ids["not_starting"]
     assert len(saved()) == 2
+
+
+def test_sync_auto_keeps_a_moved_watchers_priority():
+    watch.sync_auto(LEAGUE, TODAY, ris_wanted({"6044": "PG"}, []))
+    watch.add(body(slot=watch.ANY_SLOT, player_id="5843", player_name="Josh Hart"))
+    starts = watch._load()[0]
+    assert [w["player_id"] for w in sorted(watch.watchers(), key=lambda w: w["priority"])] == ["6044", "5843"]
+    watch.sync_auto(LEAGUE, TODAY, ris_wanted({"6044": watch.ANY_SLOT}, []))
+    now = sorted(watch.watchers(), key=lambda w: w["priority"])
+    assert [(w["player_id"], w["slot"]) for w in now] == [("6044", watch.ANY_SLOT), ("5843", watch.ANY_SLOT)]
+    assert now[0]["id"] != starts["id"]
 
 
 def test_sync_auto_removes_watchers_no_longer_planned_but_leaves_manual_ones():
