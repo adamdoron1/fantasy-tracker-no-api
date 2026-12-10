@@ -14,6 +14,7 @@
   --error-bg: #fdecea;
   --cell-on: #dff3e8;
   --cell-bench: #f1f2f4;
+  --plan-active: #e6f4ec;
   --on-status: #ffffff; /* text on a red / green button */
   --team-1: #2a78d6; --team-2: #eb6834; --team-3: #1baf7a; --team-4: #eda100;
   --team-5: #e87ba4; --team-6: #008300; --team-7: #6250d6; --team-8: #e34948;
@@ -38,6 +39,7 @@
     --error-bg: #3d1d1b;
     --cell-on: #1f3a2c;
     --cell-bench: #262c37;
+    --plan-active: #1c3327;
     --on-status: #12151b;
     --team-1: #3987e5; --team-2: #d95926; --team-3: #199e70; --team-4: #c98500;
     --team-5: #d55181; --team-6: #008300; --team-7: #9085e9; --team-8: #e66767;
@@ -124,6 +126,13 @@ input.narrow { width: 70px; }
 .tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
 
 main { padding: 8px 16px max(40px, env(safe-area-inset-bottom)); max-width: 1900px; }
+main.wide { max-width: none; }
+/* Set lineups' plan: headers, totals and long cells wrap so the table fits the screen */
+.plan-table th, .plan-table tfoot td, .plan-table td:has(> span > label) { white-space: normal; }
+.plan-table th { min-width: 40px; }
+.plan-table .ease-line { display: block; }
+/* A note under a cell's main text (Set lineups' watcher conditions): wraps instead of widening the column */
+.cell-note { display: block; white-space: normal; min-width: 180px; max-width: 320px; font-size: 12px; font-weight: normal; }
 
 .view-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
 h2 { font-size: 18px; margin: 12px 0 4px; }
@@ -234,6 +243,9 @@ p.warn, li.warn { color: var(--warn); }
 /* Set lineups: a watched player where he stays if the condition is false, and where it would put him */
 tr.if-false td { color: var(--error); }
 tr.if-true td { color: var(--ok); font-style: italic; }
+/* Set lineups: the players the plan puts in an active spot, and an active spot it leaves open */
+tr.plan-active td { background: var(--plan-active); }
+tr.plan-empty td { background: var(--plan-active); color: var(--muted); font-style: italic; }
 .card.fill { margin-top: 16px; }
 tfoot td { font-weight: 600; border-top: 2px solid var(--border); }
 

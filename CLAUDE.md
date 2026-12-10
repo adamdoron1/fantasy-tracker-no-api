@@ -83,6 +83,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   priority first; never to keep room for others); one moved in and benched again stays on BN in the plan.
   Set lineups' green rows show those watchers' priority with ↑↓ (`/api/watchers/{id}/reorder` with `among`: past the next
   watcher moving a player in, over bench ones); the Game column shows each player's tip-off (`tipoff`, ESPN, the viewer's time).
+  Rows the plan puts in an active spot get a green background (`plan-active`); each active spot it leaves open
+  (from `slots` counts) shows as an "empty" row at the end of that position (`planRows`).
+  The Lineup tab has no max width (`wide` in main.js VIEWS → `main.wide`); its plan table (`.plan-table`) wraps headers,
+  the watcher checkboxes, conditions (`.cell-note` under the name) and ease badges so it fits ~1280px without side scrolling.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
   and record a result per league; `balance.py` plans a day's lineup from Max Games + who plays.
 - Lineup watchers (`watch.py`, Watchers tab, `data/watchers.json`): the extension polls `/api/watch/poll` every

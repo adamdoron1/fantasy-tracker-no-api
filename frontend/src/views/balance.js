@@ -130,7 +130,16 @@ function planRows(l) {
   const order = (s) => (SLOT_ORDER.includes(s) ? SLOT_ORDER.indexOf(s) : SLOT_ORDER.length);
   const rows = (l.players || []).map((p) => ({ ...p }))
     .sort((a, b) => order(a.planned) - order(b.planned));
-  const byId = Object.fromEntries(rows.map((p) => [p.player_id, p]));
+  // An "empty" row for each active spot the plan leaves open, at the end of that spot's players.
+  for (const s of l.slots || []) {
+    if (!ACTIVE_SLOTS.includes(s.slot)) continue;
+    const open = (s.count || 0) - rows.filter((r) => r.planned === s.slot).length;
+    for (let i = 0; i < open; i += 1) {
+      const at = rows.findLastIndex((r) => order(r.planned) <= order(s.slot));
+      rows.splice(at + 1, 0, { empty: true, planned: s.slot, name: "" });
+    }
+  }
+  const byId = Object.fromEntries(rows.filter((p) => !p.empty).map((p) => [p.player_id, p]));
   for (const w of [...(l.watchers || [])].sort((a, b) => a.priority - b.priority)) { // ghosts of a spot in priority order
     const p = byId[w.player_id];
     if (!p) continue;
@@ -152,6 +161,12 @@ function planRows(l) {
 }
 
 const ACTIVE_SLOTS = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util"];
+// An empty spot's row shows only "empty" and its position.
+const emptyAware = (columns) => columns.map((c) => ({
+  ...c,
+  render: (p) => (!p.empty ? (c.render ? c.render(p) : p[c.key] ?? "") : c.key === "name" ? "empty" : c.key === "planned" ? p.planned : ""),
+  style: c.style && ((p) => (p.empty ? "" : c.style(p))),
+}));
 const tipoffText = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const conditionText = (cs) => conditionsText(cs, (c) => `${c.trigger_name} (${c.trigger_team}) ${WHEN[c.trigger] || c.trigger}`);
 const targetText = (slot) => (slot === "ANY" ? "any open spot" : slot === "BN" ? "the bench" : slot);
@@ -335,7 +350,7 @@ function leagueCard(l, redraw) {
     // See / change a watcher already set: one button per one-time watcher, one for the permanent one.
     const editButton = (kind, w, n) => h("button", { class: "link small", title: "See this watcher and change it",
       onclick: () => openForm(p, kind, null, w) }, kind === "once" && w.state !== "watching" ? `view${n}` : `edit${n}`);
-    return h("span", { class: "nowrap" },
+    return h("span", {},
       box("once", ws.length > 0, ws.length ? ws.map((w) => `When ${conditionText([w, ...(w.also || [])])} → ${targetText(w.slot)}`).join("\n")
         + "\nUntick to remove" : noOnce || `A watcher for ${l.date} only`, "one-time", Boolean(noOnce)),
       ...ws.map((w, i) => [" ", editButton("once", w, ws.length > 1 ? ` ${i + 1}` : "")]),
@@ -440,7 +455,7 @@ function leagueCard(l, redraw) {
     l.watchers?.length ? h("p", { class: "small muted" }, "A player with a watcher shows in ",
       h("span", { class: "error" }, "red"), " where he stays if its condition doesn't happen, and in ",
       h("span", { class: "ok-text" }, "green"), " where it would put him (after the player it benches).") : null,
-    l.players ? table(rows, [
+    l.players ? table(rows, emptyAware([
       {
         key: "dnr", label: "Do not roster",
         render: (p) => (p.ghost ? "" : h("input", { type: "checkbox", checked: p.dnr, title: "Always keep him on BN in this league",
@@ -455,11 +470,14 @@ function leagueCard(l, redraw) {
       { key: "custom", label: "Custom watcher", render: customCell,
         title: "Tick to open a watcher box for him: one-time (this day) or permanent (every day his team plays, until unticked)" },
       { key: "name", label: "Player", player: true,
-        render: (p) => (p.ghost ? `${p.name} (if ${p.when})` : p.dnr ? `${p.name} (do not roster)`
-          : p.watched ? `${p.name} (unless ${p.watched})` : p.name) },
-      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : h("span", { class: "nowrap" }, p.opponent || (p.playing ? "yes" : ""),
+        render: (p) => { // the condition on its own line under the name, wrapping instead of widening the table
+          const note = p.ghost ? `if ${p.when}` : p.dnr ? "do not roster" : p.watched ? `unless ${p.watched}` : "";
+          return note ? h("span", {}, p.name, h("span", { class: "cell-note" }, note)) : p.name;
+        } },
+      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : h("span", {}, p.opponent || (p.playing ? "yes" : ""),
           p.tipoff ? h("span", { class: "muted", title: "Tip-off, your time" }, ` ${tipoffText(p.tipoff)}`) : null,
-          p.ease ? easeBadge(p.ease.all, "all", p.ease.team) : null, p.ease?.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null)),
+          p.ease ? h("span", { class: "nowrap ease-line" }, easeBadge(p.ease.all, "all", p.ease.team),
+            p.ease.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null) : null)),
         title: "Ease tab's full-season rank of the opponent (1 = easiest to put up stats against, of 30): for all top players, then for his positions" },
       { key: "z", label: "Mean z", cls: "num", title: "The mean of his categories' z-scores", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "price", label: "Actual $", cls: "num", render: (p) => money(p.price),
@@ -469,8 +487,8 @@ function leagueCard(l, redraw) {
         style: (p) => (p.punt_price < 0 ? "color: var(--error)" : "") }] : []),
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },
       { key: "planned", label: "Plan", cls: "strong", style: (p) => (!p.ghost && p.planned !== p.slot ? "background: var(--mine)" : ""),
-        render: (p) => (p.benchedIf ? `${p.planned} (BN if ${p.benchedIf})` : p.planned) },
-    ], { rowClass: (p) => (p.ghost ? "if-true" : p.watched ? "if-false" : ""), footer: l.players ? {
+        render: (p) => (p.benchedIf ? h("span", {}, p.planned, h("span", { class: "cell-note" }, `BN if ${p.benchedIf}`)) : p.planned) },
+    ]), { cls: "plan-table", rowClass: (p) => (p.empty ? "plan-empty" : p.ghost ? "if-true" : `${ACTIVE_SLOTS.includes(p.planned) ? "plan-active" : ""}${p.watched ? " if-false" : ""}`), footer: l.players ? {
       name: "Team total",
       price: teamValue(l.players, "price"),
       ...(punting ? { punt_price: teamValue(l.players, "punt_price") } : {}),

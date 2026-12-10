@@ -2,6 +2,7 @@ import { withFace } from "./dom.js";
 // A sortable table. columns: [{key, label, fmt?, cls?, render?, style?, player?}]; fmt is a name or a function,
 // style(row) returns inline CSS for the cell; rowClass(row) a class for the whole row;
 // footer {column key: text or node} adds a totals row at the bottom (it stays there when sorting).
+// cls: an extra class for the wrapper.
 const FORMATS = {
   int: (v) => Math.round(v).toLocaleString(),
   dec1: (v) => v.toFixed(1),
@@ -17,9 +18,9 @@ function show(value, fmt) {
 }
 
 // expand(row): a node shown in a full-width row right under that row (e.g. a clicked row's details), or null.
-export function table(rows, columns, { highlight, onRow, rowClass, footer, expand } = {}) {
+export function table(rows, columns, { highlight, onRow, rowClass, footer, expand, cls } = {}) {
   const wrap = document.createElement("div");
-  wrap.className = "table-wrap";
+  wrap.className = cls ? `table-wrap ${cls}` : "table-wrap";
   let sortKey = null;
   let desc = true;
 

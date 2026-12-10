@@ -28,7 +28,7 @@ const VIEWS = [
   { id: "stattracker", label: "Stats tracker", view: stattracker, main: true },
   { id: "pricing", label: "Pricing", view: pricing, main: true },
   { id: "pricetrends", label: "Price trends", view: pricetrends, main: true, global: true },
-  { id: "lineup", label: "Lineup", view: lineup, main: true },
+  { id: "lineup", label: "Lineup", view: lineup, main: true, wide: true },
   { id: "availability", label: "Rare free agents", view: availability, main: true, global: true },
   { id: "watchers", label: "Watchers", view: watchers, main: true },
   { id: "teamz", label: "Team z", view: teamz },
@@ -98,6 +98,7 @@ function render() {
   const entry = VIEWS.find((v) => v.id === state.tab) || VIEWS[0];
   const el = $("view");
   el.replaceChildren();
+  el.classList.toggle("wide", Boolean(entry.wide)); // no max width: tables that need the whole screen
   const lg = league();
   if (!entry.global && !lg) {
     el.innerHTML = `<div class="empty"><h2>No leagues yet</h2>
