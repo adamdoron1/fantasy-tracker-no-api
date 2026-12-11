@@ -108,7 +108,7 @@ class WatcherBody(BaseModel):
     place: str | None = None  # among clashing watchers: "first" (this one wins) or "last"
     trigger_name: str  # the player whose status is watched (any NBA player)
     trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
-    trigger: str = "out"  # out | out_or_gtd (Yahoo status) | starts | not_starting (verified lineup)
+    trigger: str = "out"  # out | out_or_gtd | not_out (Yahoo status) | starts | not_starting (verified lineup)
     also: list[WatchCondition] = []  # more conditions, each joined to the one before by "and" / "or"
     every_min: float = 2
     permanent: str = ""  # made from a permanent watcher (Set lineups): its id; "new" = one being set up (for the ⓘ)

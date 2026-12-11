@@ -15,7 +15,7 @@ const STATES = {
   skipped: "Skipped (a higher-priority watcher won)",
   expired: "Ended: game started",
 };
-const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_starting: "isn't starting (verified)", starts: "is starting (verified)" };
+const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_out: "isn't out", not_starting: "isn't starting (verified)", starts: "is starting (verified)" };
 const FINAL = new Set(["done", "failed", "skipped", "expired"]); // ended: in the archive, removed 24 h later
 const ARCHIVE_H = 24;
 // A watcher's conditions: its own trigger fields, then "also" (each joined by "and" / "or").

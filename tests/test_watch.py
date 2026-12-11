@@ -534,6 +534,9 @@ def test_page_that_came_back_is_not_asked_for_again():
     ("out", "Jaylen Brown", False),          # GTD isn't out
     ("out_or_gtd", "Jaylen Brown", True),
     ("out_or_gtd", "Derrick White", False),  # healthy
+    ("not_out", "Derrick White", True),      # healthy
+    ("not_out", "Jaylen Brown", True),       # GTD isn't out
+    ("not_out", "Jayson Tatum", False),      # O
 ])
 def test_status_trigger_fires_only_on_its_status_marks(trigger: str, name: str, fires: bool):
     watch._load().append(stored("w", "watching", 1, trigger=trigger, trigger_name=name, fetch_due=True))
@@ -1008,7 +1011,7 @@ def also(*conds: tuple[str, str, str]) -> list[dict]:
 
 def test_describe_joins_every_condition_with_and():
     w = body(also=also(("Jaylen Brown", "BOS", "out_or_gtd"), ("Kelly Oubre", "PHI", "starts")))
-    assert watch.describe(w) == ("Jayson Tatum is ruled out and Jaylen Brown is ruled out and "
+    assert watch.describe(w) == ("Jayson Tatum is ruled out and Jaylen Brown is ruled out or questionable and "
                                  "Kelly Oubre is in the verified starting lineup")
 
 
@@ -1027,7 +1030,7 @@ def test_fires_only_once_every_condition_holds():
     page = fixture_text("watch_players_search.html")  # Tatum O, Brown GTD
     watch.page("w", 200, page)
     w = by_id("w")
-    assert w["state"] == "watching" and w["log"][-1].endswith("still waiting for: Jaylen Brown is ruled out")
+    assert w["state"] == "watching" and w["log"][-1].endswith("still waiting for: Jaylen Brown is ruled out or questionable")
     watch.page("w+1", 200, page)
     assert by_id("w")["state"] == "triggered"
     assert by_id("w")["log"][-1].endswith("all 2 conditions hold, moving Jalen Brunson to PG")

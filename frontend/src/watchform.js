@@ -6,6 +6,7 @@ import { h, message } from "./dom.js";
 export const TRIGGERS = [
   ["out", "Out on Yahoo (O, INJ, SUSP, NA)"],
   ["out_or_gtd", "Out or questionable on Yahoo (Q, D, GTD, DTD)"],
+  ["not_out", "not out on Yahoo (healthy, Q, D, GTD, DTD)"],
   ["not_starting", "not in the verified starting lineup (BasketballMonster)"],
   ["starts", "in the verified starting lineup (BasketballMonster)"],
 ];

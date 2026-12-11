@@ -1,5 +1,7 @@
 # Starts Fantasy Tracker and opens it in Chrome. Run by "Start Fantasy Tracker.bat" (the desktop icon).
-# -NoBrowser: start without opening Chrome (the log-in shortcut). ASCII only (see common.ps1).
+# -NoBrowser: start without opening Chrome (the log-in shortcut).
+# It listens on the local network too (a phone on the same Wi-Fi); Windows asks once about the firewall.
+# ASCII only (see common.ps1).
 param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -11,6 +13,28 @@ function Open-App {
     if ($NoBrowser) { return }
     $chrome = Find-Chrome
     if ($chrome) { Start-Process $chrome $AppUrl } else { Start-Process $AppUrl }
+}
+
+function Show-PhoneUrls {
+    try { Write-PhoneUrls } catch { Write-Host "  On your phone: couldn't list this computer's addresses ($_); see ipconfig." -ForegroundColor Yellow }
+}
+
+function Write-PhoneUrls {
+    # This computer's addresses on its networks (the adapters with a router), as a phone would type them.
+    $ips = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } |
+        ForEach-Object { $_.IPv4Address.IPAddress })
+    if (-not $ips) {
+        Write-Host '  On your phone: no network address found (is this computer on Wi-Fi or a cable?)' -ForegroundColor Yellow
+        return
+    }
+    foreach ($ip in $ips) { Write-Host "  On your phone (same Wi-Fi): http://${ip}:8300" -ForegroundColor Green }
+    $public = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' })
+    if ($public) {
+        Write-Host '  This network is set to Public in Windows, which blocks phones. If the phone cannot open it:' -ForegroundColor Yellow
+        Write-Host '  Settings > Network & internet > (your Wi-Fi) > Network profile type: Private.' -ForegroundColor Yellow
+    }
+    Write-Host '  If Windows asked about the firewall, it must be allowed on Private networks.'
 }
 
 if (Test-AppUp) {
@@ -25,7 +49,7 @@ if (Get-NetTCPConnection -LocalPort 8300 -State Listen -ErrorAction SilentlyCont
 $uv = Find-Uv
 if (-not $uv) { Fail 'uv is missing. Run "Install Fantasy Tracker" again.' }
 
-$env:FTNA_HOST = '127.0.0.1'          # this computer only (no firewall question)
+$env:FTNA_HOST = '0.0.0.0'            # this computer and the local network (the phone)
 $env:FTNA_ACCESS_LOG = '0'            # no line per request in this window
 $env:UV_PYTHON_PREFERENCE = 'only-managed'
 
@@ -42,6 +66,7 @@ while (-not (Test-AppUp)) {
 Open-App
 Write-Host ''
 Write-Host "  Running at $AppUrl" -ForegroundColor Green
+Show-PhoneUrls
 Write-Host '  Keep this window open (you can minimize it). Closing it stops Fantasy Tracker,'
 Write-Host '  including lineup watchers and auto-bench.'
 Write-Host ''

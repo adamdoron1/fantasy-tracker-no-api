@@ -25,6 +25,14 @@ EVERY DAY
 - The first time in the app: click "Refresh NBA data", then "Refresh from Yahoo".
   After that, refresh both once a day.
 
+ON YOUR PHONE
+- The black window shows "On your phone (same Wi-Fi): http://...:8300": type that address
+  in the phone's browser. The computer must be on and the app running.
+- When Windows asks about the firewall the first time, allow it (Private networks).
+- If the phone can't open it, set the Wi-Fi to Private in Windows: Settings > Network &
+  internet > your Wi-Fi > Network profile type: Private.
+- Refreshing from Yahoo and changing lineups still run on the computer; the phone views and plans.
+
 UPDATING TO A NEW VERSION
 - Extract the new zip and double-click "Install Fantasy Tracker" again.
   Your leagues, watchers and settings are kept.

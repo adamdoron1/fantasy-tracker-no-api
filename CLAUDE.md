@@ -114,6 +114,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   replaced back) and it goes back to watching.
   Archive: a watcher that ends (`watch.FINAL`: done/failed/skipped/expired; `_finish` stamps `ended`) shows in the tab's
   Archive table and `_tick` removes it `ARCHIVE_H` (24) hours later (`_purge_archive`; ended ones without a stamp get one then).
+  Yahoo status triggers (`watch.TRIGGERS`): `out`, `out_or_gtd`, and `not_out` (in `NEGATED`: holds when his mark is not an
+  out one, so healthy / GTD / Q / D; `watch.status_met`).
   Starting-lineup triggers (`starts` / `not_starting`) read basketballmonster.com/nbalineups.aspx from the backend
   (`watch.parse_bbm_lineups`; a cell with class "verified" = confirmed lineup) and fire only on a verified one.
   Auto-bench (same tab, `data/autobench.json`, all leagues): the poll also hands out each league's team page;
@@ -183,7 +185,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   static list) and caches NBA.com's PNG in `data/headshots/`; table columns with `player: true` show it (`dom.withFace`). NBA team logos the same way: `/api/team-logo?team=GSW`
   (`headshots.team_logo`, NBA.com SVG by the nba_api team id, cached in `data/logos/`; `dom.withLogo`, used on the Ease tab).
 - Windows package: `uv run ftna-package` (`package.py`) → `dist/FantasyTracker-Windows.zip`; scripts in `windows/`
-  (PowerShell 5.1: keep them ASCII; the packager converts them to CRLF). Bump `extension/manifest.json`'s version when
+  (PowerShell 5.1: keep them ASCII; the packager converts them to CRLF). The package listens on the local network (`start.ps1`:
+  `FTNA_HOST=0.0.0.0`, prints the LAN addresses for the phone). Bump `extension/manifest.json`'s version when
   `extension/` changes: the app compares it with the extension's hello (`/api/meta`) and asks for a reload.
 - Parser fixes: look at `data/raw/*.html` and adjust `yahoo_pages.py`.
 - pandas is pinned to 2.x and nba_api to 1.11.4, as in the original tracker.

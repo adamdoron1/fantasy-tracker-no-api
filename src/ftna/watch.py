@@ -44,7 +44,15 @@ _ESPN_TO_YAHOO = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "U
 TRIGGERS = {
     "out": {"O", "INJ", "SUSP", "NA", "IR", "IR+"},
     "out_or_gtd": {"O", "INJ", "SUSP", "NA", "IR", "IR+", "GTD", "DTD", "Q", "D"},
+    "not_out": {"O", "INJ", "SUSP", "NA", "IR", "IR+"},  # holds when his mark is NOT one of these (healthy, GTD, Q, D...)
 }
+NEGATED = {"not_out"}
+STATUS_TEXT = {"out": "is ruled out", "out_or_gtd": "is ruled out or questionable", "not_out": "isn't out"}
+
+
+def status_met(trigger: str, status: str) -> bool:
+    """Whether a Yahoo status condition holds for a player marked `status` ("" = healthy)."""
+    return (status in TRIGGERS[trigger]) != (trigger in NEGATED)
 # Triggers read from BasketballMonster's starting lineups instead of Yahoo: they fire only once
 # the team's lineup there is verified (confirmed by the team, ~30 min before tip-off).
 LINEUP_TRIGGERS = {"starts": "is in the verified starting lineup", "not_starting": "isn't in the verified starting lineup"}
@@ -221,7 +229,7 @@ def _fetch_id(w: dict, i: int) -> str:
 
 
 def _describe_one(c: dict) -> str:
-    return f"{c['trigger_name']} {LINEUP_TRIGGERS.get(c['trigger']) or 'is ruled out'}"
+    return f"{c['trigger_name']} {LINEUP_TRIGGERS.get(c['trigger']) or STATUS_TEXT.get(c['trigger'], 'is ruled out')}"
 
 
 def _describe_group(g: list[dict], bracket: bool) -> str:
@@ -394,7 +402,7 @@ def check(w: dict) -> dict:
             errors.append(f"Unknown condition {c['trigger']!r}")
         if c.get("trigger_team") not in yp.NBA_TEAM_IDS:
             errors.append(f"Pick {c['trigger_name']}'s NBA team")
-        if (c["trigger"] in TRIGGERS and c["trigger_name"].strip().lower() == w["player_name"].strip().lower()
+        if (c["trigger"] in TRIGGERS and c["trigger"] not in NEGATED and c["trigger_name"].strip().lower() == w["player_name"].strip().lower()
                 and w["slot"] != "BN"):
             warnings.append(f"The watched player is {w['player_name']} himself: if he's out, moving him in won't help")
         key = (c["trigger_name"].strip().lower(), c["trigger"])
@@ -1125,7 +1133,7 @@ def page(watch_id: str, http_status: int, html: str, error: str = "") -> None:
                         f"(see data/raw/watch_{watch_id}.html)")
             else:
                 c["last_status"] = status or "healthy"
-                was, c["met"] = c.get("met"), status in TRIGGERS[c["trigger"]]
+                was, c["met"] = c.get("met"), status_met(c["trigger"], status)
                 _react(w, was, c["met"], f"Yahoo shows {c['trigger_name']} as {status or 'healthy'}")
         _save()
 

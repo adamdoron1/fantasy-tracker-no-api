@@ -122,7 +122,7 @@ function teamValue(players, key) {
 const money = (v) => (v === null || v === undefined ? "" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
 
 const SLOT_ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN", "IL", "IL+", "NA"];
-const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_starting: "isn't starting", starts: "starts" };
+const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_out: "isn't out", not_starting: "isn't starting", starts: "starts" };
 
 // The players in planned-slot order, plus a row for each watcher's change: the watched player where it would
 // put him, right after the player it benches (or at the end of that position if the spot is empty).
