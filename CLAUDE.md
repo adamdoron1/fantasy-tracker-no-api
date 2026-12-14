@@ -145,6 +145,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   scores change. SVG line chart: pick players / a fantasy or NBA team's players (max 16: the 8 `--team-N` hues, then
   dashed), a point per day, 880px tall, crosshair + tooltip for all lines, legend click hides, hover highlights; zoom: drag a box
   (sideways = days, taller = dollars too), zoom in/out, ◀ ▶ pan, Reset, presets; picks in localStorage `ftna.trendPicks`.
+  "Only games from … to …" (`ftna.trendSpan`, `start`/`end` in the request): only the game days between them, each priced on the
+  games from `start` to that day alone, so the last day equals the Pricing tab's Actual $ for that date range.
   Game log under the table (click a player row; `/api/game-log`, `services.game_log`, last pick in `ftna.trendLog`): each game's
   z per category and $ = that game's stats through Actual $'s own lines (`_game_scale`: every category's z is linear in the
   stats, coefficients fitted exactly from the season's z-scores; $ on `_price_line`), so a player's games average to his Actual $.

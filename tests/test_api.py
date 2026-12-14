@@ -400,7 +400,8 @@ def test_price_trends_optional_league(client, monkeypatch):
     calls = recorder(monkeypatch, services, "price_trends", {"days": [], "players": {}})
     assert client.get("/api/price-trends").json() == {"days": [], "players": {}}
     client.get("/api/price-trends", params={"league_id": LEAGUE})
-    assert calls == [(None,), (LEAGUE,)]
+    client.get("/api/price-trends", params={"start": "2026-11-01", "end": "2026-11-20"})
+    assert calls == [(None, None, None), (LEAGUE, None, None), (None, "2026-11-01", "2026-11-20")]
 
 
 def test_game_log_needs_a_player_and_maps_unknown_ones_to_404(client, monkeypatch):

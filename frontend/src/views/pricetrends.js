@@ -15,6 +15,7 @@ const M = { top: 18, right: 170, bottom: 38, left: 66 };
 const RANGES = [["all", "Since opening night"], ["30", "Last 30 days"], ["14", "Last 14 days"]];
 const PICKS_KEY = "ftna.trendPicks";
 const LOG_KEY = "ftna.trendLog";
+const SPAN_KEY = "ftna.trendSpan"; // {start, end}: price only the games between them (empty = the whole season)
 // The game log's categories: its column, the z key from /api/game-log, and the cell text.
 const LOG_CATS = [
   ["PTS", "p/g", (g) => g.PTS], ["REB", "r/g", (g) => g.REB], ["AST", "a/g", (g) => g.AST],
@@ -72,9 +73,45 @@ function niceStep(span) {
   return [1, 2, 5, 10, 20, 25, 50, 100].find((st) => span / st <= 9) || 100;
 }
 
+function loadSpan() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SPAN_KEY) || "null");
+    return v && (v.start || v.end) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSpan(span) {
+  try {
+    if (span) localStorage.setItem(SPAN_KEY, JSON.stringify(span));
+    else localStorage.removeItem(SPAN_KEY);
+  } catch { /* private mode: not remembered */ }
+}
+
 export async function render(el, ctx) {
-  const data = await load(el, () => get(`/api/price-trends${ctx.leagueId ? `?league_id=${ctx.leagueId}` : ""}`));
-  if (!data) return;
+  const span = loadSpan();
+  const query = new URLSearchParams();
+  if (ctx.leagueId) query.set("league_id", ctx.leagueId);
+  if (span?.start) query.set("start", span.start);
+  if (span?.end) query.set("end", span.end);
+  // The date range box: each day priced only on the games from "from" to that day, as on the Pricing tab.
+  const fromInput = h("input", { type: "date", value: span?.start || "" });
+  const toInput = h("input", { type: "date", value: span?.end || "" });
+  const spanBox = h("div", { class: "controls" },
+    h("label", { class: "inline", title: "Price every day on the games from this date to that day only: no history before it "
+      + "(the last day then matches the Pricing tab's Actual $ with this date range)" }, "Only games from ", fromInput),
+    h("label", { class: "inline" }, " to ", toInput),
+    h("button", { class: "secondary", onclick: () => {
+      saveSpan(fromInput.value || toInput.value ? { start: fromInput.value, end: toInput.value } : null);
+      render(el, ctx);
+    } }, "Apply"),
+    span ? h("button", { class: "secondary", onclick: () => { saveSpan(null); render(el, ctx); } }, "Whole season") : null);
+  const data = await load(el, () => get(`/api/price-trends${query.size ? `?${query}` : ""}`));
+  if (!data) {
+    el.prepend(spanBox); // a bad range: let it be changed
+    return;
+  }
   const byKey = new Map(data.players.map((p) => [p.key, p]));
   const last = (p) => [...p.prices].reverse().find((v) => v != null) ?? null;
 
@@ -99,6 +136,7 @@ export async function render(el, ctx) {
   const logBox = h("div", { class: "card" });
   let logKey = getPref(LOG_KEY);
   let logShown = null; // the player whose games are drawn (or being fetched)
+  let logCache = {}; // {key, log}: the last game log fetched, so redrawing its player list doesn't fetch it again
 
   function freeSlot() {
     const used = new Set(picks.keys.map((k) => picks.slots[k]));
@@ -114,6 +152,7 @@ export async function render(el, ctx) {
       if (slot == null) { skipped += 1; continue; }
       picks.keys.push(k);
       picks.slots[k] = slot;
+      logKey = k; // the game log follows the player just added
     }
     note.textContent = skipped ? `${skipped} not added: the chart shows up to ${MAX_LINES} players at once. Remove some first.` : "";
     changed();
@@ -124,12 +163,14 @@ export async function render(el, ctx) {
     delete picks.slots[k];
     hidden.delete(k);
     if (focus === k) focus = null;
+    if (logKey === k) logKey = picks.keys[0] ?? null; // his game log goes with him
     note.textContent = "";
     changed();
   }
 
   function changed() {
     savePicks(picks);
+    logShown = null; // redraw the game log too: its player list follows the picks
     draw();
   }
 
@@ -198,7 +239,8 @@ export async function render(el, ctx) {
   function drawRange() {
     rangeButtons.replaceChildren(...RANGES.map(([v, label]) => {
       const [a, b] = presetWindow(v);
-      return h("button", { class: !yWin && a === win[0] && b === win[1] ? "active" : "", onclick: () => setWindow(a, b) }, label);
+      return h("button", { class: !yWin && a === win[0] && b === win[1] ? "active" : "", onclick: () => setWindow(a, b) },
+        v === "all" && span ? "Whole range" : label);
     }));
     zoomLabel.textContent = `${dayLabel(data.days[win[0]])} – ${dayLabel(data.days[win[1]])}${yWin ? `, ${money(yWin[0])} to ${money(yWin[1])}` : ""}`;
   }
@@ -468,7 +510,7 @@ export async function render(el, ctx) {
       col("d_week", "7-day change", signed, "Last day minus a week before it"),
       col("d_range", "Change", signed, "From the first day shown to the last"),
     ], { onRow: (r) => showLog(r.key), highlight: (r) => r.key === logKey }));
-    if (!picks.keys.includes(logKey) && !byKey.has(logKey)) logKey = picks.keys[0] ?? null;
+    if (!byKey.has(logKey) || (logKey && !picks.keys.includes(logKey) && picks.keys.length)) logKey = picks.keys[0] ?? null;
     if (logKey !== logShown) showLog(logKey);
   }
 
@@ -482,10 +524,11 @@ export async function render(el, ctx) {
     drawTable(win[0], win[1]);
     if (!key) { logBox.replaceChildren(); return; }
     const p = byKey.get(key);
-    logBox.replaceChildren(h("h3", {}, `Game log: ${p?.name ?? key}`), h("p", { class: "muted small" }, "Loading…"));
-    let log;
+    if (logCache.key !== key) logBox.replaceChildren(h("h3", {}, `Game log: ${p?.name ?? key}`), h("p", { class: "muted small" }, "Loading…"));
+    let log = logCache.key === key ? logCache.log : null;
     try {
-      log = await get(`/api/game-log?player=${encodeURIComponent(key)}${ctx.leagueId ? `&league_id=${ctx.leagueId}` : ""}`);
+      log ??= await get(`/api/game-log?player=${encodeURIComponent(key)}${ctx.leagueId ? `&league_id=${ctx.leagueId}` : ""}`);
+      logCache = { key, log };
     } catch (e) {
       if (logShown === key) logBox.replaceChildren(h("h3", {}, `Game log: ${p?.name ?? key}`), h("p", { class: "error small" }, e.message));
       return;
@@ -517,12 +560,15 @@ export async function render(el, ctx) {
 
   el.replaceChildren(
     h("div", { class: "view-head" }, h("h2", {}, "Price trends")),
-    h("p", { class: "muted small" }, "Each player's Actual $ after every game day: his season stats up to that day, priced "
+    h("p", { class: "muted small" }, "Each player's Actual $ after every game day: his "
+      + (span ? `stats from ${span.start ? dayLabel(span.start) : "opening night"} up to that day only (nothing before or after), priced `
+        : "season stats up to that day, priced ")
       + `against the league as it stood then (${data.nteams} teams, no punt, below $1 it keeps going negative). `
       + "Hover the chart for every line's value that day (arrow keys work too); click a name to hide its line."),
     h("div", { class: "controls" }, h("div", { class: "suggest-wrap" }, search, suggest), teamPick,
       h("button", { class: "secondary", onclick: () => { picks = { keys: [], slots: {} }; hidden.clear(); note.textContent = ""; changed(); } }, "Clear all"),
       rangeButtons),
+    spanBox,
     h("div", { class: "controls" }, zoomButtons, zoomLabel,
       h("span", { class: "muted small" }, "Drag on the chart to zoom into that part (a tall box zooms the dollars too).")),
     note,

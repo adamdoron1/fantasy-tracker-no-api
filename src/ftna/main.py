@@ -326,9 +326,9 @@ def get_availability():
 
 
 @app.get("/api/price-trends")
-def get_price_trends(league_id: str | None = None):
-    """Every player's Actual $ per game day since opening night (Price trends tab)."""
-    return services.price_trends(league_id)
+def get_price_trends(league_id: str | None = None, start: str | None = None, end: str | None = None):
+    """Every player's Actual $ per game day since opening night, or on the games from start to each day (Price trends tab)."""
+    return services.price_trends(league_id, start, end)
 
 
 @app.get("/api/game-log")

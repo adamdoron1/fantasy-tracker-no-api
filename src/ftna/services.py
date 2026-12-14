@@ -169,22 +169,28 @@ def set_punts(league_id: str, data: dict | None = None) -> dict[str, list[str]]:
 _trend_cache: dict[tuple, dict] = {}
 
 
-def price_trends(league_id: str | None) -> dict:
+def price_trends(league_id: str | None, start: str | None = None, end: str | None = None) -> dict:
     """Price trends tab: every player's Actual $ as of each game day since opening night (season stats up
     to and including that day, priced against the league as it stood then; extended below $1), with his
-    NBA team and fantasy owner. ``prices`` holds None for days before his first game."""
+    NBA team and fantasy owner. ``prices`` holds None for days before his first game.
+    With ``start`` / ``end``: only the game days between them, each priced on the games from ``start`` to that
+    day alone (nothing before it), so the last day matches the Pricing tab's Actual $ for that date range."""
     lg = _load_league(league_id) if league_id else None
     nteams = len((lg or {}).get("teams", {})) or 12
     games = stats_source._all_games()
-    days = sorted(games["game_date"].unique())
-    key = (nteams, len(games), days[-1] if days else "")
+    days = [d for d in sorted(games["game_date"].unique()) if (not start or d >= start) and (not end or d <= end)]
+    if not days:
+        raise ValueError(f"No games between {start or 'opening night'} and {end or 'today'}")
+    key = (nteams, len(games), days[-1], start, end)
     if key not in _trend_cache:
+        if len(_trend_cache) >= 8:  # a few date ranges at most
+            _trend_cache.clear()
         teams = watch.player_teams()
         info = {_normalize_name(n): {"name": n, "nba_team": teams.get(n, "")} for n in games["name"].unique()}
         series: dict[str, list[float | None]] = {k: [None] * len(days) for k in info}
         for i, day in enumerate(days):
             try:
-                day_prices = season_prices(nteams, span={"kind": "range", "end": day})
+                day_prices = season_prices(nteams, span={"kind": "range", "start": start, "end": day})
             except (TypeError, ValueError):  # the first night(s): too few players to price
                 continue
             for k, v in day_prices.items():
@@ -197,7 +203,7 @@ def price_trends(league_id: str | None) -> dict:
                for k, v in cached["info"].items()]
     players.sort(key=lambda p: -(p["prices"][-1] if p["prices"] and p["prices"][-1] is not None else -1e9))
     my_team = ((lg or {}).get("teams", {}).get((lg or {}).get("my_team_id"), {}) or {}).get("name", "")
-    return {"days": cached["days"], "nteams": nteams, "my_team": my_team, "players": players}
+    return {"days": cached["days"], "nteams": nteams, "my_team": my_team, "players": players, "start": start, "end": end}
 
 
 # Each pricing z column and the box score columns a single game gives it: counting stats directly,

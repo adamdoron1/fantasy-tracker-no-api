@@ -407,6 +407,25 @@ def test_price_trends_price_each_day_on_stats_up_to_it(trend_games: None):
     assert last == sorted(last, reverse=True)
 
 
+def test_price_trends_between_two_dates_ignore_the_games_outside(trend_games: None):
+    insert_rows(pool_rows([DAYS[2]], seed=7))
+    out = services.price_trends(None, DAYS[0], DAYS[1])
+    assert out["days"] == DAYS[:2] and (out["start"], out["end"]) == (DAYS[0], DAYS[1])
+    players = {p["key"]: p for p in out["players"]}
+    # Each day on the games from the start to it only: the last day is the Pricing tab's Actual $ for that range.
+    first = services.season_prices(12, span={"kind": "range", "start": DAYS[0], "end": DAYS[0]})
+    whole = services.season_prices(12, span={"kind": "range", "start": DAYS[0], "end": DAYS[1]})
+    assert players[key(0)]["prices"] == [first[key(0)], whole[key(0)]]
+    assert players[key(150)]["prices"][-1] == whole[key(150)]
+    assert whole[key(0)] != services.season_prices(12, span={"kind": "range", "end": DAYS[1]})[key(0)]  # opening night left out
+
+
+def test_price_trends_between_dates_without_games_fail():
+    insert_rows(pool_rows(DAYS[:1]))
+    with pytest.raises(ValueError, match="No games between"):
+        services.price_trends(None, "2030-01-01", "2030-01-05")
+
+
 def test_price_trends_without_a_league_use_twelve_teams_and_no_owners(trend_games: None):
     out = services.price_trends(None)
     assert out["nteams"] == 12 and out["my_team"] == ""
