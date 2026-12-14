@@ -175,6 +175,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   `LOG_RETRY_S` until Yahoo catches up); no log today → yesterday's start + last night; anything else → an error
   + a past day's team page whose active players have a final score but no line ("-") without an Out mark isn't
   filled in yet (`stattracker._not_filled_in`; Yahoo sent one hours after the games): not saved, asked for again
+  + the NBA Cup Championship (ESPN type "CC", alone on its day: `stattracker._uncounted`) isn't in Yahoo's season stats though its
+  team pages show it: that night adds nothing to the next start, and on its day the tab adds nothing (a note says why)
   + each team's line today from its team
   page (`team?date=<day>`, `yp.parse_team_day`: Yahoo's "Starting Lineup Totals" row; GP = active-spot players whose line
   isn't all zeros). No estimates: without every team's pre-game log the tab shows an error, no table. Pages go through the extension (app page port `fetch`, 3 at a time with

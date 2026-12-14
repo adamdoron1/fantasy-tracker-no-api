@@ -62,6 +62,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(st, "_day", lambda: DAY)
     monkeypatch.setattr(st, "_started", lambda day: state["started"])
     monkeypatch.setattr(st.time, "time", lambda: state["now"])
+    monkeypatch.setattr(st.requests, "get", lambda url, timeout: _Answer({"events": []}))  # ESPN: no games known
     return state
 
 
@@ -583,3 +584,28 @@ def test_tables_use_the_leagues_shown_categories(league, clock):
     out = st.tables(LEAGUE)
     assert out["categories"] == ["PTS", "REB", "TO"]
     assert all(r["totals"]["Total"] == sum(r["totals"][f"pts_{c}"] for c in ["PTS", "REB", "TO"]) for r in out["teams"])
+
+
+CUP_FINAL = {"events": [{"date": "2026-11-25T01:30Z", "competitions": [{"type": {"abbreviation": "CC"},
+                                                                       "notes": [{"headline": "NBA Cup Championship"}]}]}]}
+
+
+def test_a_cup_final_night_adds_nothing_to_the_start(league, clock, monkeypatch):
+    # Yahoo's team page shows the Cup final's line, but its team logs leave it out.
+    monkeypatch.setattr(st.requests, "get", lambda url, timeout: _Answer(CUP_FINAL if "dates=20261124" in url else {"events": []}))
+    snapshot(LOG_GP)
+    save_all_logs()
+    save_last_night({"1": 1})
+    rows = {r["team_id"]: r for r in st.tables(LEAGUE)["teams"]}
+    assert rows["1"]["source"] == "log" and rows["1"]["start"]["GP"] == 100
+
+
+def test_the_cup_final_day_itself_counts_nothing(league, clock, monkeypatch):
+    monkeypatch.setattr(st.requests, "get", lambda url, timeout: _Answer(CUP_FINAL if "dates=20261125" in url else {"events": []}))
+    snapshot(LOG_GP)
+    save_all_logs()
+    save_last_night({})
+    st.page(f"{LEAGUE}-1", 200, night_page(1))
+    out = st.tables(LEAGUE)
+    assert "NBA Cup Championship" in out["note"]
+    assert {r["team_id"]: r["today"]["GP"] for r in out["teams"]}["1"] == 0

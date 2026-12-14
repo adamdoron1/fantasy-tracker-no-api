@@ -168,6 +168,7 @@ export async function render(el, ctx) {
     status.textContent = `Updated ${now}`;
     const parts = [];
     if (data.error) parts.push(h("p", { class: "error small" }, data.error));
+    if (data.note) parts.push(h("p", { class: "small" }, data.note));
     const errors = Object.entries(data.errors || {});
     if (errors.length) {
       // ids: "<team>" today's page, "log<team>" its team log, "y<day>_<team>" its page for a past day.

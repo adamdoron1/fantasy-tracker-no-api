@@ -44,7 +44,7 @@ def reset_state() -> None:
     """Module-level caches and queues start empty in every test."""
     stattracker._pending.clear()
     stattracker._live.clear()
-    stattracker._tips.clear()
+    stattracker._boards.clear()
     stattracker._logs_asked.clear()
 
 

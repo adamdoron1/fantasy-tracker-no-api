@@ -424,6 +424,7 @@ def test_roto_standings_save_a_snapshot_and_queue_missing_team_logs(monkeypatch:
     seed_league()
     fake_standings(monkeypatch)
     monkeypatch.setattr(stattracker, "_started", lambda day: False)
+    monkeypatch.setattr(stattracker, "_uncounted", lambda day: False)  # no ESPN here
     c = running(("standings", {"league_id": LEAGUE}))
     logs = [answer(c, c.next())] + [c.next() for _ in range(2)]
     assert [(j.kind, j.team_id, j.url) for j in logs] == [

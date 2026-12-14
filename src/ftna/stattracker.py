@@ -45,7 +45,7 @@ LOG_RETRY_S = 600  # read the team logs again this often while Yahoo hasn't coun
 _lock = threading.RLock()
 _pending: dict[str, tuple[float, str]] = {}  # fetch id -> (when handed out, 0 = waiting for the poll; url)
 _live: dict[str, dict] = {}  # league_id -> {"day", "teams": {team_id: today's line}, "errors": {key: message}}
-_tips: dict[str, tuple[float, datetime | None]] = {}  # day -> (looked up at, first tip-off)
+_boards: dict[str, tuple[float, list[dict]]] = {}  # day -> (looked up at, ESPN scoreboard events)
 _logs_asked: dict[str, float] = {}  # league_id -> when its team logs were last asked for
 
 
@@ -165,18 +165,38 @@ def _day() -> str:
     return (datetime.now(ET) - timedelta(hours=3)).date().isoformat()
 
 
-def _first_tip(day: str) -> datetime | None:
-    hit = _tips.get(day)
+def _board(day: str) -> list[dict] | None:
+    """ESPN's scoreboard events for the day (cached 10 minutes; the last answer, else None, when ESPN fails)."""
+    hit = _boards.get(day)
     if hit and time.time() - hit[0] < 600:
         return hit[1]
     try:
-        board = requests.get(SCOREBOARD_URL.format(day.replace("-", "")), timeout=15).json()
-        starts = [datetime.fromisoformat(e["date"].replace("Z", "+00:00")) for e in board.get("events", [])]
-    except (requests.RequestException, ValueError, KeyError):
+        events = requests.get(SCOREBOARD_URL.format(day.replace("-", "")), timeout=15).json().get("events", [])
+    except (requests.RequestException, ValueError):
         return hit[1] if hit else None
-    tip = min(starts) if starts else None
-    _tips[day] = (time.time(), tip)
-    return tip
+    _boards[day] = (time.time(), events)
+    return events
+
+
+def _first_tip(day: str) -> datetime | None:
+    try:
+        starts = [datetime.fromisoformat(e["date"].replace("Z", "+00:00")) for e in _board(day) or []]
+    except (KeyError, ValueError):
+        return None
+    return min(starts) if starts else None
+
+
+def _cup_final(event: dict) -> bool:
+    comp = (event.get("competitions") or [{}])[0]
+    return (comp.get("type") or {}).get("abbreviation") == "CC" or any(
+        "cup championship" in (n.get("headline") or "").lower() for n in comp.get("notes") or [])
+
+
+def _uncounted(day: str) -> bool:
+    """Whether the day's games don't count in Yahoo's season stats: the NBA Cup Championship (played alone on its
+    day; Yahoo's team page shows its lines, its team logs leave them out). False when ESPN can't tell."""
+    events = _board(day)
+    return bool(events) and all(_cup_final(e) for e in events)
 
 
 def _tip_or_noon(day: str) -> datetime:
@@ -289,6 +309,8 @@ def _starts(league: dict, day: str) -> tuple[dict[str, dict], dict[str, str]]:
     with _lock:
         saved = _load(league_id)
         logs, lasts = saved["logs"].get(day, {}), saved["lines"].get(prev, {})
+        if _uncounted(prev):  # last night's games don't count: nothing to add, nothing to wait for
+            lasts = {tid: {"at": f"{day}T03:00:00-05:00", "line": dict.fromkeys(COUNTS, 0)} for tid in league.get("teams") or {}}
         before = {tid: s["line"]["GP"] for tid, s in saved["starts"].get(prev, {}).items()}
         snap = _snapshot_gp(league_id, prev)
         starts, problems = {}, {}
@@ -375,6 +397,10 @@ def tables(league_id: str) -> dict:
     teams = league.get("teams") or {}
     name = lambda tid: teams[tid].get("name") or f"Team {tid}"  # noqa: E731
     starts, problems = _starts(league, day)
+    uncounted = _uncounted(day)
+    if uncounted:
+        out["note"] = ("Today's game is the NBA Cup Championship, which doesn't count in Yahoo's season stats: "
+                       "nobody gains or loses anything today.")
     if problems or not teams:
         n = len(teams)
         out["error"] = (f"Today's starting point is ready for {n - len(problems)} of {n} teams. "
@@ -390,7 +416,7 @@ def tables(league_id: str) -> dict:
     rows = []
     for tid, t in base.items():
         start = t["counts"]
-        today = live["teams"].get(tid)
+        today = None if uncounted else live["teams"].get(tid)
         line = today["line"] if today else dict.fromkeys(COUNTS, 0)
         now = {k: start[k] + line.get(k, 0) for k in COUNTS}
         rows.append({"team_id": tid, "Team": t["name"], "mine": tid == my_team, "source": t["source"],
