@@ -474,10 +474,13 @@ function leagueCard(l, redraw) {
           const note = p.ghost ? `if ${p.when}` : p.dnr ? "do not roster" : p.watched ? `unless ${p.watched}` : "";
           return note ? h("span", {}, p.name, h("span", { class: "cell-note" }, note)) : p.name;
         } },
-      { key: "opponent", label: "Game", render: (p) => (p.out ? `out (${p.status})` : h("span", {}, p.opponent || (p.playing ? "yes" : ""),
+      { key: "opponent", label: "Game", render: (p) => h("span", {}, p.opponent || (p.playing ? "yes" : ""),
+          // Planned like anyone with a game (Out players sometimes play); the mark is only shown.
+          p.out ? h("span", { class: "status-out", title: "Yahoo's status: planned anyway, since he has a game. Bench him with a watcher or by hand." },
+            ` ${p.status}`) : null,
           p.tipoff ? h("span", { class: "muted", title: "Tip-off, your time" }, ` ${tipoffText(p.tipoff)}`) : null,
           p.ease ? h("span", { class: "nowrap ease-line" }, easeBadge(p.ease.all, "all", p.ease.team),
-            p.ease.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null) : null)),
+            p.ease.pos ? easeBadge(p.ease.by_pos, p.ease.pos, p.ease.team) : null) : null),
         title: "Ease tab's full-season rank of the opponent (1 = easiest to put up stats against, of 30): for all top players, then for his positions" },
       { key: "z", label: "Mean z", cls: "num", title: "The mean of his categories' z-scores", render: (p) => (p.z === null ? "no stats" : p.z.toFixed(2)) },
       { key: "price", label: "Actual $", cls: "num", render: (p) => money(p.price),

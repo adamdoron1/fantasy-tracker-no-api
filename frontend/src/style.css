@@ -325,3 +325,6 @@ tr.picked td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
 .ease-bar-fill.neg { background: rgb(220, 70, 70); }
 td.expanded { padding: 4px 0 12px 24px; background: transparent; }
 td.expanded .card { margin: 0; }
+
+/* Set lineups: a player's Out mark next to his game (he's planned anyway) */
+.status-out { color: var(--error); font-weight: 600; }

@@ -14,7 +14,7 @@ from ftna.tracker.price_manager import (
 )
 from ftna.tracker.pricing import (
     PricingConfig, calculate_total_z, calculate_z_scores, price_players, price_players_iterative,
-    price_players_with_punt,
+    price_players_with_punt, price_players_with_punt_iterative,
 )
 from ftna.tracker.pricing_adapter import PricingManager
 
@@ -270,6 +270,25 @@ def test_punting_turnovers_lifts_the_high_turnover_scorer():
     # Without a punt the punt pricer is the plain one.
     pd.testing.assert_frame_equal(price_players_with_punt(stats, config, []), plain)
 
+
+
+def test_punt_keeps_the_unpunted_z_scores_and_changes_only_the_total():
+    # The pool (top N) is picked by the plain total, as BasketballMonster does: a punt that would let the
+    # big men into it doesn't move anyone's z-scores, FT% included.
+    stats = pd.concat([ladder(), pd.DataFrame([
+        player(f"Big{i}", p_g=4, three_g=0, r_g=12 + i, b_g=2.5, a_g=1, fga_g=6, fg_pct=0.62, fta_g=3, ft_pct=0.55)
+        for i in range(3)])], ignore_index=True)
+    config = PricingConfig(nteams=1, budget=40, priced_from=5, linear_from=3)
+    plain = price_players_iterative(stats, config, n_sample=4)
+    punted = price_players_with_punt_iterative(stats, config, punt_categories=["p/g", "3/g"], max_overweight=0,
+                                               n_sample=4)
+    for cat in CATS:
+        assert by_name(punted, cat) == pytest.approx(by_name(plain, cat))
+    kept = [c for c in CATS if c not in ("p/g", "3/g")]
+    totals = by_name(punted, "Total_Z")
+    for name, row in plain.set_index("Name").iterrows():
+        assert totals[name] == pytest.approx(row[kept].mean())
+    assert by_name(punted, "Price") != by_name(plain, "Price")
 
 # --- adapter -------------------------------------------------------------------------
 

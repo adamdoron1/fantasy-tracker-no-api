@@ -391,8 +391,9 @@ def price_players_with_punt_iterative(
     """
     Iterative pricing with punt strategy.
 
-    Combines iterative pricing (using top N for distribution) with
-    punt-weighted Z-scores based on correlation matrix.
+    The z-scores are the unpunted iterative ones (the pool is the top N by the plain total, as
+    without a punt); only the total that ranks and prices the players is punt-weighted
+    (correlation matrix). So a player's category z-scores are the same under any punt.
 
     Pure function.
 
@@ -407,68 +408,23 @@ def price_players_with_punt_iterative(
     Returns:
         DataFrame with Name, Price, Total_Z, Z-score columns, and metadata
     """
-    previous_top_n = set()
-    final_z_df = None
+    # The z-scores are the unpunted ones (BasketballMonster's way): the pool that sets each category's mean
+    # and spread is chosen by the plain total, so a punt changes only how the categories are summed.
+    base = price_players_iterative(stats_df, config, n_sample=n_sample, max_iterations=max_iterations)
+    final_z_df = base.drop(columns=['Total_Z', 'Price'])
 
-    # Calculate correlation matrix once (doesn't change during iterations)
-    # We need initial Z-scores to calculate correlation
-    initial_z_df = calculate_z_scores(stats_df)
-    corr_matrix = calculate_correlation_matrix(initial_z_df)
+    if punt_categories:
+        # Correlations from the first, all-player z-scores (as before; services.pricing reads the same weights).
+        corr_matrix = calculate_correlation_matrix(calculate_z_scores(stats_df))
+        final_z_df['Total_Z'] = calculate_punt_weighted_z_scores(final_z_df, corr_matrix, punt_categories, max_overweight)
+    else:
+        final_z_df['Total_Z'] = base['Total_Z']
+    final_z_df = final_z_df.sort_values('Total_Z', ascending=False).reset_index(drop=True)
 
-    use_punt = punt_categories and len(punt_categories) > 0
-
-    for iteration in range(max_iterations):
-        # Calculate Z-scores
-        if iteration == 0:
-            z_df = initial_z_df
-        else:
-            # Use top N from previous iteration
-            top_n_names = list(previous_top_n)
-            sample_stats = stats_df[stats_df['Name'].isin(top_n_names)]
-            z_df = calculate_z_scores(stats_df, sample_stats)
-
-        # Calculate total Z with or without punting
-        if use_punt:
-            total_z = calculate_punt_weighted_z_scores(
-                z_df,
-                corr_matrix,
-                punt_categories,
-                max_overweight
-            )
-        else:
-            total_z = calculate_total_z(z_df)
-
-        # Create result with Total_Z
-        result = z_df.copy()
-        result['Total_Z'] = total_z
-
-        # Sort by Total_Z descending
-        result = result.sort_values('Total_Z', ascending=False).reset_index(drop=True)
-
-        # Check convergence
-        current_top_n = set(result.head(n_sample)['Name'])
-
-        if iteration > 0 and current_top_n == previous_top_n:
-            # Converged!
-            final_z_df = result
-            break
-
-        previous_top_n = current_top_n
-
-    # If didn't converge, use last result
-    if final_z_df is None:
-        final_z_df = result
-
-    # Calculate final prices
-    prices = calculate_prices(final_z_df['Total_Z'].values, config)
-    final_z_df['Price'] = prices
-
-    # Sort by price descending
+    final_z_df['Price'] = calculate_prices(final_z_df['Total_Z'].values, config)
     final_z_df = final_z_df.sort_values('Price', ascending=False).reset_index(drop=True)
 
-    # Add metadata
-    final_z_df.attrs['converged'] = (final_z_df is not None and iteration < max_iterations - 1)
-    final_z_df.attrs['iterations'] = iteration + 1
+    final_z_df.attrs.update(base.attrs)
     final_z_df.attrs['punt_categories'] = punt_categories or []
 
     return final_z_df

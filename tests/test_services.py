@@ -663,7 +663,7 @@ def test_punt_fit_lists_my_players_who_gain_under_another_teams_punt(pool: None,
 
 def _lineup_player(pid: str, z: float, dnr: bool = False) -> dict:
     return {"player_id": pid, "name": pid, "slot": "BN", "options": ["Util", "BN"], "locked": False,
-            "playing": True, "out": False, "z": z, "dnr": dnr}
+            "playing": True, "z": z, "dnr": dnr}
 
 
 @pytest.mark.parametrize(("utils", "kept"), [(3, []), (4, ["w2"]), (5, ["w2", "w1"])])

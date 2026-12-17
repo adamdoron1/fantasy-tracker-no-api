@@ -1533,8 +1533,8 @@ def balance_plans(date: str | None) -> dict:
     leagues, just filled with players who have a game in head-to-head ones.
 
     A player counts as playing if Yahoo's Opp column shows a game or the NBA
-    schedule has one for his team; he counts as out with a Yahoo status of
-    O, INJ, SUSP or NA. Plans are recomputed from the last reads each time.
+    schedule has one for his team, whatever his Yahoo status (an Out player is planned like
+    anyone else; "out" is only shown). Plans are recomputed from the last reads each time.
     """
     date = date or datetime.now(ET).date().isoformat()
     teams_playing = _teams_playing(date)
@@ -1615,7 +1615,7 @@ def balance_plans(date: str | None) -> dict:
         waiting = {p["player_id"] for p in players if (p["ris"] and p["player_id"] not in moved_in or p["player_id"] in held
                                                       or p["player_id"] in moved_out) and not p["locked"]}
         by_id = {p["player_id"]: p for p in players}
-        candidates = sorted((p["player_id"] for p in players if p["player_id"] in waiting and p["playing"] and not p["out"]
+        candidates = sorted((p["player_id"] for p in players if p["player_id"] in waiting and p["playing"]
                              and p["player_id"] not in scratched and (p["ris"] or p["player_id"] in held_open)),
                             key=lambda pid: (priority.get(pid, math.inf), -by_id[pid]["z"]))
         try:

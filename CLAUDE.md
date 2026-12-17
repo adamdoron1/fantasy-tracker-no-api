@@ -41,6 +41,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (NBA.com hustle stats), rim contests (`LeagueDashPtStats` Defense `DEF_RIM_FGA`), potential assists (Passing) per game, with the
   span's dates as NBA.com's DateFrom/DateTo; "last N games" and a minutes cutoff are refused (NBA.com can't filter so). Cached 3 h;
   matched to rows by name without accents; shown and filterable, never priced.
+- Punts (Pricing, Punt $, punt fit, Team $...: `pricing.price_players_with_punt_iterative`) never change a player's category z:
+  the pool is the unpunted one (top N by the plain total, like BasketballMonster); only the total (punted categories
+  out, correlation weights) and so the price follow the punt.
 - A player's or team's overall z is shown everywhere as mean z (the mean of the 9 categories' z, never their sum): Pricing,
   Set lineups, Pickups, Team z, the game log, Price math (its $ per unit is per unit of mean z). Internally sums are still used
   where only order matters (planning, pools).
@@ -85,6 +88,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   watcher moving a player in, over bench ones); the Game column shows each player's tip-off (`tipoff`, ESPN, the viewer's time).
   Rows the plan puts in an active spot get a green background (`plan-active`); each active spot it leaves open
   (from `slots` counts) shows as an "empty" row at the end of that position (`planRows`).
+  Yahoo's status never keeps a player with a game out of the plan (`balance.plan` has no "out"; Out players sometimes
+  play): an Out one is planned like anyone, his mark shown in red next to his game (`.status-out`); benching him is left
+  to a watcher or the user, and auto-bench leaves him alone (he was already Out).
   The Lineup tab has no max width (`wide` in main.js VIEWS → `main.wide`); its plan table (`.plan-table`) wraps headers,
   the watcher checkboxes, conditions (`.cell-note` under the name) and ease badges so it fits ~1280px without side scrolling.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves

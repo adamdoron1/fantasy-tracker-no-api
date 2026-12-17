@@ -4,9 +4,9 @@ from ftna import balance
 
 
 def _p(pid: str, slot: str = "BN", options: list[str] | None = None, *, playing: bool = True, z: float = 0.0,
-       locked: bool = False, out: bool = False, dnr: bool = False) -> dict:
+       locked: bool = False, dnr: bool = False) -> dict:
     p = {"player_id": pid, "name": f"Player {pid}", "slot": slot, "options": options or ["Util", "BN"],
-         "locked": locked, "playing": playing, "out": out, "z": z}
+         "locked": locked, "playing": playing, "z": z}
     if dnr:
         p["dnr"] = True
     return p
@@ -33,10 +33,11 @@ def test_higher_z_plays_when_slots_run_out() -> None:
     assert out["games"] == {"Util": 2}
 
 
-def test_out_player_goes_to_bench_and_is_not_benched_game() -> None:
-    out = balance.plan([_p("1", "Util", out=True), _p("2")], {"Util": 1, "BN": 2}, None)
-    assert out["assign"] == {"1": "BN", "2": "Util"}
-    assert out["benched"] == []
+def test_out_player_with_a_game_is_planned_like_anyone() -> None:
+    # Yahoo's Out mark doesn't count (he may play after all): the higher z starts.
+    out = balance.plan([{**_p("1", "BN", z=2.0), "out": True}, _p("2", "Util")], {"Util": 1, "BN": 2}, None)
+    assert out["assign"] == {"1": "Util", "2": "BN"}
+    assert out["benched"] == ["Player 2"]
 
 
 def test_players_stay_put_when_nothing_gained() -> None:
