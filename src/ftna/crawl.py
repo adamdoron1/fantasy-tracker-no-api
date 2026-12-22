@@ -566,8 +566,10 @@ class Crawl:
     def _on_lineup_read(self, job: Job, html: str) -> None:
         form = yp.parse_lineup_form(html)
         if form is None:
-            self._lineup_result(job, "failed", "no lineup form on the team page (Yahoo only shows one on "
-                                               "your own team); see data/raw/lineup_read_*.html")
+            past = job.date and job.date < datetime.now(ET).date().isoformat()
+            self._lineup_result(job, "failed", f"{job.date} is over (New York time): Yahoo only lets a lineup be set for "
+                                               "today or later" if past else "no lineup form on the team page (Yahoo only "
+                                               "shows one on your own team); see data/raw/lineup_read_*.html")
             return
         self.lineups[(job.league_id, job.team_id)] = form
         self.day_reads[(job.league_id, job.team_id, form["date"])] = {

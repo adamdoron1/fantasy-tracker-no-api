@@ -2,12 +2,12 @@
 // filled with players who have a game in head-to-head ones.
 import { get, post } from "../api.js";
 import { detectExtension, startRefresh } from "../extension.js";
-import { h, load, message } from "../dom.js";
+import { h, load, message, paceDiff } from "../dom.js";
 import { table } from "../table.js";
 import { conditionEditor, conditionsText, explainButton, playerTeams, submitWatcher } from "../watchform.js";
 
 // Kept across re-renders, which happen whenever a Yahoo run finishes.
-let chosenDate = null;
+let chosenDate = null; // a date picked by hand; null = today (New York), whenever the tab renders
 let chosenLeague = null; // a league id, or "" for every league
 const notes = {}; // league id -> {text, kind}: outcome of the last do-not-roster change
 
@@ -38,10 +38,12 @@ function easeBadge(r, who, team) {
 }
 
 export async function renderBalance(el, { quiet = false } = {}) {
-  chosenDate = chosenDate || today();
+  // A picked day that has since ended goes back to today: Yahoo has no lineup form for a past day.
+  if (chosenDate && chosenDate < today()) chosenDate = null;
+  const day = chosenDate || today();
   chosenLeague = chosenLeague ?? savedLeague();
   const status = h("div");
-  const url = `/api/balance?date=${chosenDate}`;
+  const url = `/api/balance?date=${day}`;
   const data = quiet
     ? await get(url).catch((e) => (el.replaceChildren(message(e.message, "error")), null))
     : await load(el, () => get(url));
@@ -63,7 +65,7 @@ export async function renderBalance(el, { quiet = false } = {}) {
   const withMoves = planned.filter((l) => l.moves && Object.keys(l.moves).length);
 
   function readAll() {
-    run(leagues.map((l) => ({ league_id: l.league_id, team_id: l.team_id, date: chosenDate })), "Reading lineups from Yahoo");
+    run(leagues.map((l) => ({ league_id: l.league_id, team_id: l.team_id, date: day })), "Reading lineups from Yahoo");
   }
 
   function applyAll() {
@@ -72,12 +74,12 @@ export async function renderBalance(el, { quiet = false } = {}) {
       const moves = Object.entries(l.moves).map(([pid, slot]) => `    ${byId[pid].name}: ${byId[pid].slot} → ${slot}`);
       return `${l.name}\n${moves.join("\n")}`;
     });
-    if (!confirm(`Send these lineups to Yahoo for ${chosenDate}?\n\n${lines.join("\n\n")}`)) return;
-    run(withMoves.map((l) => ({ league_id: l.league_id, team_id: l.team_id, date: chosenDate, moves: l.moves })),
+    if (!confirm(`Send these lineups to Yahoo for ${day}?\n\n${lines.join("\n\n")}`)) return;
+    run(withMoves.map((l) => ({ league_id: l.league_id, team_id: l.team_id, date: day, moves: l.moves })),
       "Sending lineups to Yahoo");
   }
 
-  const dateInput = h("input", { type: "date", value: chosenDate, onchange: (e) => { chosenDate = e.target.value; renderBalance(el); } });
+  const dateInput = h("input", { type: "date", value: day, min: today(), onchange: (e) => { chosenDate = e.target.value || null; renderBalance(el); } });
   const leagueSelect = h("select", {
     onchange: (e) => {
       chosenLeague = e.target.value;
@@ -421,6 +423,8 @@ function leagueCard(l, redraw) {
   const result = l.result && l.result.state !== "read"
     ? h("p", { class: l.result.state === "failed" ? "error" : "ok-text" }, l.result.message) : null;
   const moveCount = Object.keys(l.moves || {}).length;
+  // Games played so far (all positions) against the league's desired games by now (roto only).
+  const pace = l.pace && l.slots ? { played: l.slots.reduce((t, s) => t + (s.played || 0), 0) } : null;
   const slotRows = (l.slots || []).map((s) => ({
     ...s,
     before: s.max ? s.played / s.max : 0,
@@ -430,6 +434,10 @@ function leagueCard(l, redraw) {
     h("div", { class: "view-head" }, h("h3", {}, `${l.name}${l.h2h ? " (H2H)" : ""} · ${l.team_name || ""}`),
       h("span", { class: "muted small" }, moveCount ? `${moveCount} move(s)` : "no changes needed")),
     l.warnings.length ? h("p", { class: "error small" }, l.warnings.join(" · ")) : null,
+    pace ? h("p", { class: "pace", title: `Desired: ${(100 * l.pace.share).toFixed(1)}% of the NBA's games from ${l.pace.start} `
+      + `to ${l.pace.end} are played, x the league's ${l.pace.cap} games. Played: the Maximum Games table's total.` },
+      "Games played ", h("strong", {}, String(pace.played)), " ", paceDiff(pace.played - l.pace.desired),
+      h("span", { class: "muted" }, ` · desired by now ${l.pace.desired.toFixed(1)} of ${l.pace.cap}`)) : null,
     note ? h("p", { class: `${note.kind} small` }, note.text) : null,
     l.benched && l.benched.length ? h("p", { class: "small" }, `Benched with a game (no slot left): ${l.benched.join(", ")}`) : null,
     stuck.length

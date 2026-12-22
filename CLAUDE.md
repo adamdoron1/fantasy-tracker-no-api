@@ -32,6 +32,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   (full season / past week / 2 weeks / month / last N games / date range) and "only games with X+ minutes" go to
   `/api/pricing` as `span` → `stats_source.span_stats` (box scores are stored per game in DuckDB `boxscores` and
   averaged on the fly). Both Blend $ and Actual $ use it; other tabs always use the full season.
+- Pricing "$ per category" (`d_<cat>` in `services.pricing`): (z x $ per z + the category's share of the price line's
+  constant `base_dollars`) x its weight, so a player's categories add up to his price (Price column; below $1 to his
+  price on the same line, i.e. Actual $ there).
 - Pricing "Use per team percentage contribution values" (`ftna.pricingTeamPct`, team picker per league `ftna.pricingTeamPctTeam.<league>`,
   default my team; `team_pct` / `team_pct_team` in `/api/pricing`, `services._team_pct`, ⓘ explains it): FG% / FT% z for one fantasy team's
   volume, impact = attempts x (pct - the pool's pct) x (league mean attempts per GP / the team's), on the pool's own z line (`_z_line`; the
@@ -91,6 +94,8 @@ extension (the Yahoo API is closed). See README.md for the flow.
   Yahoo's status never keeps a player with a game out of the plan (`balance.plan` has no "out"; Out players sometimes
   play): an Out one is planned like anyone, his mark shown in red next to his game (`.status-out`); benching him is left
   to a watcher or the user, and auto-bench leaves him alone (he was already Out).
+  The tab's date follows today (New York) unless one is picked; a picked day that has ended goes back to today (Yahoo has
+  no lineup form for a past day: the read then fails with "<date> is over").
   The Lineup tab has no max width (`wide` in main.js VIEWS → `main.wide`); its plan table (`.plan-table`) wraps headers,
   the watcher checkboxes, conditions (`.cell-note` under the name) and ease badges so it fits ~1280px without side scrolling.
 - Lineup changes: `crawl.py` lineup jobs (read → POST editroster → verify) carry their own moves
@@ -135,6 +140,10 @@ extension (the Yahoo API is closed). See README.md for the flow.
   `watch._il_players` (latest lineup read, else the league's roster). The old all-leagues `il_swap` switch is migrated on load.
   Checks never end a league's day early (a lineup set later can put a player with a game in): they run from
   `AB_HOURS_BEFORE` before the first game until the day's last game starts (`_ab_window`).
+- Desired games (`services.games_pace`, roto only): game cap (Max Games Played x active spots: 820, FYT Keepers 750) x the
+  share of the NBA's team-games (`nba_schedule`) from the league's "Start Scoring on" to "End Scoring on" (settings, no year:
+  `_scoring_day`) played before the current NBA day (turns 3am ET). Standings: GP shows (+/- vs desired) green/red, as of the
+  standings read (`pace`, `pace_error`); Set lineups: "Games played N (+/-) · desired by now" (played = Maximum Games table total).
 - Trends tab: each standings read saves a daily snapshot (`store.save_standings_snapshot`,
   `data/standings_history/<league>.json`; per day the last read before noon ET wins). Roto leagues only.
   "Fill days from Yahoo" (Trends tab) rebuilds missing days from Yahoo's standings chart (`viewstandingschart`:

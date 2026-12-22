@@ -37,3 +37,9 @@ export async function load(el, loader) {
     return null;
   }
 }
+
+// Games over (green, "+3") or under (red, "-2") the league's desired games played by now, in brackets.
+export function paceDiff(diff) {
+  const n = Math.round(diff);
+  return h("span", { class: n >= 0 ? "ok-text" : "error" }, `(${n > 0 ? "+" : ""}${n})`);
+}

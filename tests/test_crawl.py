@@ -692,9 +692,9 @@ def test_lineup_run_over_two_leagues_reports_each_and_fails_if_one_failed() -> N
     seed_league("2002")
     c = cr.Crawl()
     first = c.start(None, False, lineups=[{"league_id": LEAGUE, "team_id": MY_TEAM},
-                                          {"league_id": "2002", "team_id": MY_TEAM, "date": "2026-11-26"}])
+                                          {"league_id": "2002", "team_id": MY_TEAM, "date": "2099-11-26"}])
     second = c.next()
-    assert second.url == yp.team_url("2002", MY_TEAM, "2026-11-26") and second.date == "2026-11-26"
+    assert second.url == yp.team_url("2002", MY_TEAM, "2099-11-26") and second.date == "2099-11-26"
     answer(c, first, lineup_page())
     answer(c, second, "<html></html>")
     assert c.status.state == "failed"
@@ -967,3 +967,12 @@ def test_il_swap_with_the_picked_player_swaps_him() -> None:
                                   "il_back": ["105"], "il_back_name": "Ed Five"})
     step2 = answer(c, read, swap_page("BN", "IL", empty=["PG"]))
     assert step2.moves == {"101": "IL", "105": "BN"}
+
+
+def test_lineup_read_of_a_past_day_says_the_day_is_over() -> None:
+    # Yahoo has no lineup form for a day that has ended (e.g. the Lineup tab left open overnight).
+    seed_league()
+    c = cr.Crawl()
+    job = c.start(None, False, lineups=[{"league_id": LEAGUE, "team_id": MY_TEAM, "date": "2020-01-01"}])
+    answer(c, job, "<html></html>")
+    assert "2020-01-01 is over" in c.lineup_results[LEAGUE]["message"]

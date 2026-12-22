@@ -1,5 +1,5 @@
 import { get } from "../api.js";
-import { h, load } from "../dom.js";
+import { h, load, paceDiff } from "../dom.js";
 import { table } from "../table.js";
 import { categoryChart } from "./category_chart.js";
 
@@ -60,7 +60,11 @@ export async function render(el, ctx) {
       title: "The roster under the team's punts (yours from Set lineups, others' as set on the Trade page)",
       render: (r) => (r.punts ? h("span", {}, worth(r.punt_value, r.punt_value_neg), " ",
         h("span", { class: "muted small" }, r.punts.join(", "))) : "") }] : []),
-    ...(data.teams[0] && "GP" in data.teams[0] ? [{ key: "GP", fmt: "int", cls: "num" }] : []),
+    ...(data.teams[0] && "GP" in data.teams[0] ? [{ key: "GP", fmt: "int", cls: "num nowrap",
+      title: data.pace ? `In brackets: games over (green) or under (red) the ${data.pace.desired.toFixed(1)} desired by now `
+        + `(${(100 * data.pace.share).toFixed(1)}% of the NBA's games from ${data.pace.start} to ${data.pace.end} x ${data.pace.cap})` : "",
+      render: (r) => (data.pace && r.GP != null ? h("span", {}, Math.round(r.GP).toLocaleString(), " ", paceDiff(r.GP - data.pace.desired))
+        : r.GP == null ? "—" : Math.round(r.GP).toLocaleString()) }] : []),
     ...cats.map((c) => ({
       key: c,
       label: perGame && !PCT.has(c) ? `${c}/G` : c,
@@ -107,13 +111,15 @@ export async function render(el, ctx) {
       h("h2", {}, perGame ? "Standings per game" : "Standings"),
       toggle,
       h("span", { class: "muted" }, `Read from Yahoo ${league.fetched_at ? new Date(league.fetched_at).toLocaleString() : "—"}`
-        + (data.game_cap ? ` · game cap ${data.game_cap}` : ""))),
+        + (data.game_cap ? ` · game cap ${data.game_cap}` : "")
+        + (data.pace ? ` · desired GP by now ${data.pace.desired.toFixed(1)}` : ""))),
     h("p", { class: "muted small" },
       (perGame ? "Counting stats divided by games played (GP); FG% and FT% unchanged. Roto points in brackets"
         : "Season totals with roto points per category in brackets") + (SOURCE_NOTE[data.points_source] || ".")
       + (hasValues ? " Roster $: the roster's Set lineups prices summed (positive), with the negative ones in brackets"
         + (data.teams.some((r) => r.punts) ? "; Punt $: under the team's punts, where they're set (yours on Set lineups, "
           + "others on the Trade page)." : ".") : "")),
+    data.pace_error ? h("p", { class: "error small" }, `No desired games: ${data.pace_error}`) : null,
     table(data.teams, columns, { highlight: (r) => r.Team === data.my_team }),
     breakdown,
     h("h3", {}, "By category"),

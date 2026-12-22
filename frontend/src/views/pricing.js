@@ -228,8 +228,9 @@ export async function render(el, { leagueId }) {
         h("button", { class: v === view ? "active" : "", onclick: () => { view = v; setView(v); draw(); } }, label)));
     const kept = PUNTABLE.filter((c) => !punted.has(c));
     const note = view === "dollars"
-      ? `Each category's weighted z × $${res.dollars_per_z} per z in that category. A player's categories add up to `
-        + `his price ${res.base_dollars >= 0 ? "minus" : "plus"} $${Math.abs(res.base_dollars).toFixed(2)}, the same for everyone above $1.`
+      ? `Each category's (z × $${res.dollars_per_z} per z ${res.base_dollars >= 0 ? "+" : "−"} its share of `
+        + `$${Math.abs(res.base_dollars).toFixed(2)}, the price at a z of 0)${punted.size ? " × its weight" : ""}, so a player's categories add up `
+        + `to his price (below $1 to where his price would be on the same line, so under $1 and negative).`
         + (punted.size ? ` Weights: ${kept.map((c) => `${c} ${(100 * res.weights[c]).toFixed(1)}%`).join(", ")}.` : "")
       : view === "z"
         ? "z-scores per category; turnovers are flipped, so higher is always better."

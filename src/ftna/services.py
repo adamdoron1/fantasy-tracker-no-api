@@ -117,11 +117,16 @@ def standings(league_id: str, per_game: bool = False) -> dict:
         df = df.sort_values("Total", ascending=False)
     source = ("mixed" if per_game else "yahoo") if has_yahoo else "computed"
     values = roster_values(league_id)
+    try:  # as of the standings read, so it matches that read's GP
+        pace, pace_error = games_pace(league_id, datetime.fromisoformat(data["fetched_at"]) if data.get("fetched_at") else None), None
+    except ValueError as e:
+        pace, pace_error = None, str(e)
     for key in ("value", "value_neg", "punt_value", "punt_value_neg"):
         df[key] = [values.get(t, {}).get(key) for t in df["Team"]]
     df["punts"] = [values.get(t, {}).get("punts") for t in df["Team"]]
     return {"teams": records(df), "categories": cats, "my_team": ld.my_team_name, "game_cap": ld.game_cap,
-            "points_source": source, "per_game": per_game, "punts": values.get("", {}).get("punts", [])}
+            "points_source": source, "per_game": per_game, "punts": values.get("", {}).get("punts", []),
+            "pace": pace, "pace_error": pace_error}
 
 
 def roster_values(league_id: str) -> dict[str, dict]:
@@ -1029,14 +1034,18 @@ def pricing(punt_categories: list[str] | None, min_games: int | None, nteams: in
         weights = {c: 1.0 for c in z_cols}
     above_min = prices["Price"] > 1
     per_z = float(np.polyfit(prices.loc[above_min, "Total_Z"], prices.loc[above_min, "Price"], 1)[0])
+    # Prices are linear in total z above the floor: price = per_z x the weighted z sum + one constant (the price
+    # floor less what replacement-level z is worth), the same for everyone there.
+    weighted = sum(prices[c] * weights.get(c, 0.0) for c in z_cols)
+    base_dollars = float((prices.loc[above_min, "Price"] - per_z * weighted[above_min]).median())
+    # Each category's dollars: its weighted z x per_z plus its weight's share of the constant, so a player's
+    # categories add up to his price (on the line: past $1 down they go on below $1, as `_extended`).
+    total_weight = sum(weights.get(c, 0.0) for c in z_cols)
     extra = prices[["Name"]].copy()
     for c in z_cols:
+        w = weights.get(c, 0.0)
         extra[f"z_{c}"] = prices[c]
-        extra[f"d_{c}"] = prices[c] * weights.get(c, 0.0) * per_z
-    # Prices are linear in total z, so price = the categories' dollars + one constant (the price
-    # floor less what replacement-level z is worth); it is the same for every player above the floor.
-    base_dollars = float((prices.loc[above_min, "Price"]
-                          - extra.loc[above_min, [f"d_{c}" for c in z_cols]].sum(axis=1)).median())
+        extra[f"d_{c}"] = (prices[c] * per_z + base_dollars / total_weight) * w
     merged = merged.merge(extra, on="Name", how="left")
     if punts:
         # The same players priced with no punts, so each punt price can show its change.
@@ -1427,6 +1436,45 @@ _YAHOO_TO_ESPN = {"NOP": "NO", "NYK": "NY", "SAS": "SA", "UTA": "UTAH", "WAS": "
 _OUT_STATUSES = {"O", "INJ", "SUSP", "NA", "IR", "IR+"}
 
 
+def _scoring_day(text: str) -> str:
+    """Yahoo's "Tuesday, Oct 20" (no year) as an ISO date in the season: July or later = the season's first year."""
+    first = int(SEASON_START[:4])
+    md = datetime.strptime(text.split(",", 1)[-1].strip(), "%b %d")
+    return md.replace(year=first if md.month >= 7 else first + 1).date().isoformat()
+
+
+def games_pace(league_id: str, now: datetime | None = None) -> dict | None:
+    """A roto league's desired games played by now: the share of the NBA's team-games from the league's first
+    scoring day to its last ("Start/End Scoring on") played before the current NBA day (it turns at 3am New York,
+    as Yahoo's GP takes the night's games then), times its game cap (Max Games Played x active spots, e.g. 820).
+    None for head-to-head; raises ValueError when the settings or the schedule are missing."""
+    lg = store.load_league(league_id) or {}
+    if "head" in lg.get("scoring_type", "").lower():
+        return None
+    settings = lg.get("settings", {})
+    raw = settings.get("raw", {})
+    name = lg.get("name", league_id)
+    if not raw.get("Start Scoring on") or not raw.get("End Scoring on") or not settings.get("max_games_played"):
+        raise ValueError(f"{name}: its settings have no scoring dates or Max Games Played (refresh the league)")
+    start, end = _scoring_day(raw["Start Scoring on"]), _scoring_day(raw["End Scoring on"])
+    spots = sum(n for s, n in settings.get("roster_positions", {}).items() if s in balance.ACTIVE)
+    cap = int(settings["max_games_played"]) * spots
+    day = ((now or datetime.now(ET)).astimezone(ET) - timedelta(hours=3)).date().isoformat()
+    con = duckdb.connect(DB_PATH, read_only=True)
+    try:
+        total, done = con.execute(
+            "SELECT count(*), count(*) FILTER (WHERE game_date < ?) FROM nba_schedule WHERE game_date BETWEEN ? AND ?",
+            [day, start, end]).fetchone()
+    except duckdb.Error as e:
+        raise ValueError(f"No NBA schedule to count games from: {e}") from e
+    finally:
+        con.close()
+    if not total:
+        raise ValueError(f"{name}: the NBA schedule has no games between {start} and {end}")
+    return {"desired": round(cap * done / total, 1), "cap": cap, "share": done / total, "start": start, "end": end,
+            "through": day}
+
+
 def _teams_playing(date: str) -> set[str]:
     """ESPN abbreviations of NBA teams with a game on the date, from the local schedule."""
     con = duckdb.connect(DB_PATH, read_only=True)
@@ -1658,6 +1706,11 @@ def balance_plans(date: str | None) -> dict:
                              for w in watch.for_lineup(lg["league_id"], date)]
         entry["permanent"] = watch.permanent(lg["league_id"])
         entry["empty"] = read["form"].get("empty", [])
+        if not h2h:
+            try:
+                entry["pace"] = games_pace(lg["league_id"])
+            except ValueError as e:
+                entry["warnings"].append(f"No desired games: {e}")
         entry["players"] = []
         lineup_ease = _lineup_ease(players, lg["league_id"])
         tipoff = {}

@@ -6,6 +6,7 @@ size, so the box scores hold 170 players (seeded random, better players first).
 
 import json
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 
 import duckdb
@@ -15,6 +16,7 @@ import pytest
 
 from ftna import services, stats_source, stattracker, store
 from ftna.config import DB_PATH
+from ftna.crawl import ET
 from ftna.tracker.schedule_planner import _normalize_name
 
 COLUMNS = ["team", "oponent", "home", "player_id", "name", "minutes", "REB", "AST", "STL", "BLK", "TO",
@@ -174,6 +176,20 @@ def test_pricing_tab_blend_price_matches_actual_for_the_top_120_at_projection_ze
         assert p["Season_Price"] == pytest.approx(p["Price"], abs=0.05)
     below = [p for p in out["players"] if p["Price"] <= 1]
     assert any(p["Season_Price"] < 0 for p in below)  # Actual $ keeps going below $1
+
+
+@pytest.mark.parametrize("punts", [None, ["p/g", "3/g"]])
+def test_category_dollars_add_up_to_the_price(pool: None, punts: list[str] | None):
+    out = services.pricing(punts, None, 2, 200, None, False, projection_weight_games=0)
+    cats = services.PUNTABLE
+    for p in out["players"]:
+        total = sum(p[f"d_{c}"] for c in cats)
+        if p["Price"] > 1:
+            assert total == pytest.approx(p["Price"], abs=1e-6)
+        else:  # below $1 on the same line as Actual $
+            assert total == pytest.approx(p["Season_Price"], abs=0.06)
+        for c in punts or []:
+            assert p[f"d_{c}"] == 0
 
 
 def test_actual_prices_follow_the_span(pool: None):
@@ -825,3 +841,33 @@ def test_held_for_watchers_keeps_players_waiting_to_be_moved_in():
     watchers = [w("1"), w("2", slot="PG", bench_id="9"), w("3", slot="SF"),
                 w("4", slot="BN"), w("5", auto="ris"), w("6", state="done"), w("7", date="other"), w("8", league_id="M")]
     assert services._held_for_watchers(watchers, "L", "d") == ({"1", "2", "3"}, {"1", "3"})
+
+
+# --- games_pace -----------------------------------------------------------------------------
+
+def _pace_league(league_id: str, start: str, end: str, scoring: str = "Rotisserie") -> None:
+    save_league(league_id, {"1": [pname(1)]}, scoring=scoring)
+    lg = store.load_league(league_id)
+    lg["settings"] |= {"max_games_played": 75, "roster_positions": {"PG": 1, "C": 1, "Util": 3, "BN": 3, "IL": 2},
+                       "raw": {"Start Scoring on": start, "End Scoring on": end}}
+    store.save_league(lg)
+
+
+def test_games_pace_is_the_share_of_nba_games_played_until_the_league_ends_times_its_cap():
+    con = duckdb.connect(DB_PATH)
+    con.execute("CREATE OR REPLACE TABLE nba_schedule (team_abbreviation VARCHAR, game_date VARCHAR, game_id VARCHAR, "
+                "opponent VARCHAR, is_home BOOLEAN)")
+    # 2 team-games a day: 3 days in Oct-Jan, and 2 after the league's end that don't count.
+    for day in ["2026-10-20", "2026-12-01", "2027-01-05", "2027-03-30", "2027-04-10"]:
+        con.execute("INSERT INTO nba_schedule VALUES ('BOS', ?, 'g', 'NYK', true), ('NYK', ?, 'g', 'BOS', false)", [day, day])
+    con.close()
+    _pace_league("p1", "Tuesday, Oct 20", "Sunday, Mar 28")
+    # Dec 19 2am New York is still Dec 18's NBA day: Oct 20 and Dec 1 played, of 3 days to Mar 28.
+    pace = services.games_pace("p1", datetime(2026, 12, 19, 2, tzinfo=ET))
+    assert (pace["start"], pace["end"], pace["cap"]) == ("2026-10-20", "2027-03-28", 75 * 5)
+    assert pace["desired"] == pytest.approx(round(375 * 2 / 3, 1))
+    _pace_league("h1", "Week 1", "", scoring="Head-to-Head - Categories")
+    assert services.games_pace("h1") is None
+    _pace_league("p2", "Tuesday, Oct 20", "")
+    with pytest.raises(ValueError, match="scoring dates"):
+        services.games_pace("p2")
