@@ -41,6 +41,7 @@ COUNTS = ["GP", *yp.DAY_LINE[1:]]  # FGM, FGA, FTM, FTA, 3PTM, ... (MIN only tel
 LOGS_DIR = DATA_DIR / "stattracker_base"  # <league>.json: {"logs" | "lines" | "starts": {day: {team_id: {"at", "line", ...}}}}
 KEEP_DAYS = 7
 LOG_RETRY_S = 600  # read the team logs again this often while Yahoo hasn't counted last night's games
+CHAIN_DAYS = 5  # how many days back a start is worked out from older ones when a day had no log read in time
 
 _lock = threading.RLock()
 _pending: dict[str, tuple[float, str]] = {}  # fetch id -> (when handed out, 0 = waiting for the poll; url)
@@ -59,7 +60,7 @@ def refresh(league_id: str, direct: bool = False) -> list[dict]:
     day = _day()
     prev = _prev(day)
     items = {f"st-{league_id}-{tid}": yp.team_url(league_id, tid, day) for tid in league.get("teams") or {}}
-    items.update({f"st-{league_id}-y{prev}_{tid}": yp.team_url(league_id, tid, prev) for tid in wants_lines(league_id)})
+    items.update({f"st-{league_id}-y{past}_{tid}": yp.team_url(league_id, tid, past) for past, tid in _lines_wanted(league_id)})
     with _lock:
         logs = wants_teamlogs(league_id)
         have = _load(league_id)["logs"].get(day, {})
@@ -120,6 +121,8 @@ def page(key: str, http_status: int, html: str, error: str = "") -> None:
         return
     try:
         line, played = _team_line(html)
+        games = _games([p for p in yp.parse_team_day(html)["players"]
+                        if p["slot"] not in INACTIVE and any(p["line"].values())])
     except ValueError as e:
         with _lock:
             live["errors"][what] = f"Team page: {e}"
@@ -134,7 +137,8 @@ def page(key: str, http_status: int, html: str, error: str = "") -> None:
         _remember("lines", league_id, past, tid, line)
         return
     with _lock:
-        live["teams"][what] = {"line": line, "played": played, "fetched": time.time()}
+        # GP is worked out again from the games' clocks whenever the tables are (tables: _live_gp).
+        live["teams"][what] = {"line": line, "played": played, "games": games, "fetched": time.time()}
 
 
 OUT_MARKS = {"O", "INJ", "SUSP", "NA"}  # a player so marked can have no line in a finished game (he didn't play)
@@ -148,14 +152,29 @@ def _not_filled_in(html: str) -> list[str]:
             if p["slot"] not in INACTIVE and p["final"] and p["blank"] and p["status"] not in OUT_MARKS]
 
 
-def _team_line(html: str) -> tuple[dict, list[str]]:
+def _team_line(html: str, shares: dict[str, float] | None = None) -> tuple[dict, list[str]]:
     """A team page's line for its day ({"GP", *DAY_LINE}): Yahoo's totals row (else the active players'
-    lines added up), GP = players in an active spot whose line isn't all zeros (also returned, by name)."""
+    lines added up), GP = players in an active spot whose line isn't all zeros (also returned, by name).
+    shares (today's live page: game_shares): each of them counts as the share of his game played so far
+    (12 minutes gone = 0.25, 48 or over = 1), so GP grows with the games instead of a whole game at his first
+    second; a game over on Yahoo's page, or a team ESPN doesn't know, counts 1."""
     parsed = yp.parse_team_day(html)
     active = [p for p in parsed["players"] if p["slot"] not in INACTIVE]
-    played = [p["name"] for p in active if any(p["line"].values())]
+    playing = [p for p in active if any(p["line"].values())]
     line = parsed["totals"] or {k: sum(p["line"][k] for p in active) for k in yp.DAY_LINE}
-    return {**line, "GP": len(played)}, played
+    if shares is None:
+        return {**line, "GP": len(playing)}, [p["name"] for p in playing]
+    return {**line, "GP": _live_gp(_games(playing), shares)}, [p["name"] for p in playing]
+
+
+def _games(playing: list[dict]) -> list[list]:
+    """[nba_team, over on Yahoo's page] per player with a line today, for _live_gp."""
+    return [[p["nba_team"], p["final"]] for p in playing]
+
+
+def _live_gp(games: list[list], shares: dict[str, float] | None) -> float:
+    """Games played today, each player's as the share of his game gone (see _team_line); ESPN down: whole games."""
+    return round(sum(1.0 if final or shares is None else shares.get(team, 1.0) for team, final in games), 4)
 
 
 # --- the starting point -----------------------------------------------------------------
@@ -165,10 +184,10 @@ def _day() -> str:
     return (datetime.now(ET) - timedelta(hours=3)).date().isoformat()
 
 
-def _board(day: str) -> list[dict] | None:
-    """ESPN's scoreboard events for the day (cached 10 minutes; the last answer, else None, when ESPN fails)."""
+def _board(day: str, max_age: float = 600) -> list[dict] | None:
+    """ESPN's scoreboard events for the day (cached max_age seconds; the last answer, else None, when ESPN fails)."""
     hit = _boards.get(day)
-    if hit and time.time() - hit[0] < 600:
+    if hit and time.time() - hit[0] < max_age:
         return hit[1]
     try:
         events = requests.get(SCOREBOARD_URL.format(day.replace("-", "")), timeout=15).json().get("events", [])
@@ -197,6 +216,39 @@ def _uncounted(day: str) -> bool:
     day; Yahoo's team page shows its lines, its team logs leave them out). False when ESPN can't tell."""
     events = _board(day)
     return bool(events) and all(_cup_final(e) for e in events)
+
+
+_ESPN_TO_YAHOO = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
+GAME_MIN = 48  # a game's regulation minutes: a full game played
+
+
+def _game_share(event: dict) -> float:
+    """How much of a game is played: 0 before tip-off, minutes of game clock gone / 48 while on (overtime = 1), 1 once over."""
+    status = event.get("status") or {}
+    state = (status.get("type") or {}).get("state")
+    if state == "post":
+        return 1.0
+    if state != "in":
+        return 0.0
+    period = int(status.get("period") or 1)
+    if period > 4:
+        return 1.0
+    left = float(status.get("clock") or 0) / 60  # minutes left in the quarter
+    return min(1.0, max(0.0, ((period - 1) * 12 + 12 - left) / GAME_MIN))
+
+
+def game_shares(day: str) -> dict[str, float] | None:
+    """{Yahoo team abbreviation: share of its game played} for the day's games (ESPN, a minute old at most),
+    None when ESPN can't be reached."""
+    events = _board(day, max_age=60)
+    if events is None:
+        return None
+    out = {}
+    for e in events:
+        for c in (e.get("competitions") or [{}])[0].get("competitors") or []:
+            abbr = (c.get("team") or {}).get("abbreviation", "")
+            out[_ESPN_TO_YAHOO.get(abbr, abbr)] = _game_share(e)
+    return out
 
 
 def _tip_or_noon(day: str) -> datetime:
@@ -270,8 +322,27 @@ def wants_teamlogs(league_id: str) -> list[str]:
 
 def wants_lines(league_id: str) -> list[str]:
     """The teams whose final line for yesterday (their team page) isn't saved yet."""
-    have = _load(league_id)["lines"].get(_prev(_day()), {})
-    return [tid for tid in (store.load_league(league_id) or {}).get("teams") or {} if tid not in have]
+    prev = _prev(_day())
+    return [tid for day, tid in _lines_wanted(league_id) if day == prev]
+
+
+def _lines_wanted(league_id: str) -> list[tuple[str, str]]:
+    """(day, team_id) of the past days' final lines today's start still needs: last night's, and, for a team with
+    no log read today and no start saved for yesterday, the ones before it that its chain of starts goes back
+    through (_starts), up to the first day with a log or a saved start (at most CHAIN_DAYS back)."""
+    saved = _load(league_id)
+    oldest = min((d for part in saved.values() for d in part), default="9999")  # none saved: only last night's
+    out = []
+    for tid in (store.load_league(league_id) or {}).get("teams") or {}:
+        day = _day()
+        for _ in range(CHAIN_DAYS + 1):
+            prev = _prev(day)
+            if tid not in saved["lines"].get(prev, {}):
+                out.append((prev, tid))
+            if tid in saved["logs"].get(day, {}) or tid in saved["starts"].get(prev, {}) or prev <= oldest:  # nothing older saved
+                break
+            day = prev
+    return out
 
 
 def save_teamlog(league_id: str, team_id: str, html: str) -> None:
@@ -300,13 +371,22 @@ def _snapshot_gp(league_id: str, day: str) -> dict[str, int]:
     return out
 
 
-def _starts(league: dict, day: str) -> tuple[dict[str, dict], dict[str, str]]:
+def _starts(league: dict, day: str, depth: int = 0) -> tuple[dict[str, dict], dict[str, str]]:
     """Each team's start for the day: ({team_id: {"at", "line", "source"}}, {team_id: why it has none}).
     source "log": the day's team log; "log+last": the log, which Yahoo hadn't updated yet, + last night's
-    line; "chain": yesterday's start + last night's line (no log read today). Saved as the day's starts."""
+    line; "chain": yesterday's start + last night's line (no log read today). Saved as the day's starts.
+    Yesterday's start, if it wasn't saved (the tab wasn't used then), is worked out the same way first, going
+    back up to CHAIN_DAYS days (e.g. Christmas: an early tip-off after a day without games)."""
     league_id = league["league_id"]
     prev = _prev(day)
+    earlier: dict[str, str] = {}  # team_id -> why yesterday's start couldn't be worked out
     with _lock:
+        saved = _load(league_id)
+        oldest = min((d for part in saved.values() for d in part), default="9999")  # none saved: nothing to go back to
+        if depth < CHAIN_DAYS and prev > oldest and any(
+                tid not in saved["logs"].get(day, {}) and tid not in saved["starts"].get(prev, {})
+                for tid in league.get("teams") or {}):
+            _, earlier = _starts(league, prev, depth + 1)  # saves yesterday's starts it can work out
         saved = _load(league_id)
         logs, lasts = saved["logs"].get(day, {}), saved["lines"].get(prev, {})
         if _uncounted(prev):  # last night's games don't count: nothing to add, nothing to wait for
@@ -324,7 +404,8 @@ def _starts(league: dict, day: str) -> tuple[dict[str, dict], dict[str, str]]:
                     starts[tid] = {"at": last["at"], "line": _plus(saved["starts"][prev][tid]["line"], last["line"]),
                                    "source": "chain"}
                 else:
-                    problems[tid] = "no team log read before today's first game"
+                    problems[tid] = "no team log read before today's first game" + (
+                        f", and yesterday's start couldn't be worked out either ({earlier[tid]})" if tid in earlier else "")
             else:
                 gp, night = log["line"]["GP"], last["line"]["GP"]
                 if night == 0 or (ref is not None and gp == ref + night):
@@ -413,11 +494,14 @@ def tables(league_id: str) -> dict:
     shown = (league.get("team_stats") or [{}])[0]
     categories = [c for c in CATEGORIES if c in shown] or CATEGORIES
     my_team = league.get("my_team_id")
+    shares = game_shares(day) if any("games" in t for t in live["teams"].values()) else None
     rows = []
     for tid, t in base.items():
         start = t["counts"]
         today = None if uncounted else live["teams"].get(tid)
         line = today["line"] if today else dict.fromkeys(COUNTS, 0)
+        if today and "games" in today:  # a game counts as the share of it played so far
+            line = {**line, "GP": _live_gp(today["games"], shares)}
         now = {k: start[k] + line.get(k, 0) for k in COUNTS}
         rows.append({"team_id": tid, "Team": t["name"], "mine": tid == my_team, "source": t["source"],
                      "start": _values(start, False), "start_per_game": _values(start, True),

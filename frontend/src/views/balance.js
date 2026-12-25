@@ -101,7 +101,8 @@ export async function renderBalance(el, { quiet = false } = {}) {
         h("button", { class: "secondary", onclick: readAll }, planned.length ? "Re-read from Yahoo" : "Plan from Yahoo"),
         withMoves.length ? h("button", { onclick: applyAll }, `Apply to Yahoo (${withMoves.length} league${withMoves.length > 1 ? "s" : ""})`) : null)),
     h("p", { class: "muted small" },
-      "Puts the players with a game in active slots, the higher mean z first when slots run out; everyone else goes to BN. " +
+      "Puts the players with a game in active slots, the higher Punt $ first when slots run out (Actual $ without a punt); everyone else goes to BN. " +
+      "Pick a slot in the Plan column to place a player yourself for that day; the rest is planned around him. " +
       "In roto leagues it chooses slots so Played ÷ Max stays even across positions; head-to-head has nothing to balance. " +
       "Locked and IL players stay put. Nothing is sent until you apply and confirm."),
     status,
@@ -124,7 +125,7 @@ function teamValue(players, key) {
 const money = (v) => (v === null || v === undefined ? "" : v < 0 ? `-$${(-v).toFixed(1)}` : `$${v.toFixed(1)}`);
 
 const SLOT_ORDER = ["PG", "SG", "G", "SF", "PF", "F", "C", "Util", "BN", "IL", "IL+", "NA"];
-const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_out: "isn't out", not_starting: "isn't starting", starts: "starts" };
+const WHEN = { out: "is out", out_or_gtd: "is out / questionable", not_out: "isn't out", not_starting: "isn't starting", starts: "starts", always: "a spot is open" };
 
 // The players in planned-slot order, plus a row for each watcher's change: the watched player where it would
 // put him, right after the player it benches (or at the end of that position if the spot is empty).
@@ -296,7 +297,9 @@ function leagueCard(l, redraw) {
     }, existing));
     formBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
-  const once = (p) => (l.watchers || []).filter((w) => w.player_id === p.player_id && !w.auto && !w.permanent);
+  // One-time watchers set in the watcher box (an "any open spot" pick from the Plan column is its own).
+  const once = (p) => (l.watchers || []).filter((w) => w.player_id === p.player_id && !w.auto && !w.permanent && w.trigger !== "always");
+  const anySpot = (p) => (l.watchers || []).some((w) => w.player_id === p.player_id && w.trigger === "always" && w.state === "watching");
   const perm = (p) => (l.permanent || []).find((t) => t.player_id === p.player_id);
   async function untick(p, kind, box) {
     try {
@@ -400,6 +403,38 @@ function leagueCard(l, redraw) {
       h("input", { type: "checkbox", checked: (l.punts || []).includes(c), onchange: (e) => setPunt(c, e.target.checked, e.target) }),
       ` ${c} `))) : null;
   const punting = (l.punts || []).length > 0;
+  // A slot picked by hand for this day ("" = back to the plan): saved at once, then re-planned around it.
+  async function setPin(p, slot, select) {
+    try {
+      await post(`/api/league/${l.league_id}/lineup-override`, { date: l.date, player_id: p.player_id, slot: slot || null });
+    } catch (e) {
+      select.value = select.dataset.current;
+      notes[l.league_id] = { text: `Couldn't save the slot for ${p.name}: ${e.message}`, kind: "error" };
+      redraw();
+      return;
+    }
+    notes[l.league_id] = { text: slot === "ANY" ? `${p.name} goes into any spot that opens on ${l.date} (checked every 3 minutes `
+      + "until his game). With other such players, the priority (↑↓ on the green rows) decides who gets it first."
+      : slot ? `${p.name} kept in ${slot} on ${l.date}; the others are planned around him.`
+        : `${p.name} is planned again.`, kind: "ok-text" };
+    redraw();
+  }
+  function planCell(p) {
+    const text = p.benchedIf ? h("span", {}, p.planned, h("span", { class: "cell-note" }, `BN if ${p.benchedIf}`)) : p.planned;
+    if (p.ghost || p.locked || !p.options?.length) return text;
+    const slots = SLOT_ORDER.filter((s) => p.options.includes(s));
+    const any = anySpot(p);
+    const current = any ? "ANY" : p.pin || "";
+    const select = h("select", { class: "pin-select", title: "Pick his slot for this day yourself (the plan fills the rest around it), "
+      + "or \"any open spot\": a watcher puts him in as soon as a spot is free",
+    onchange: (e) => setPin(p, e.target.value, e.target) },
+    h("option", { value: "", selected: !current }, current ? "auto" : `${p.planned} (auto)`),
+    p.playing && l.date >= today() ? h("option", { value: "ANY", selected: any }, "any open spot ⏳") : null,
+    slots.map((s) => h("option", { value: s, selected: p.pin === s }, `${s} 📌`)));
+    select.dataset.current = current;
+    return p.benchedIf ? h("span", {}, select, h("span", { class: "cell-note" }, `BN if ${p.benchedIf}`)) : select;
+  }
+  const rankedBy = { punt: `Punt $ (${(l.punts || []).join(", ")})`, actual: "Actual $", z: "total z (no prices yet)" }[l.ranked_by];
   // Roster if starting: benched in the plan; a watcher moves him in once he's in a verified starting lineup.
   async function setRosterIfStarting(p, on, box) {
     try {
@@ -460,6 +495,7 @@ function leagueCard(l, redraw) {
       { key: "after", label: "After today", fmt: pct, cls: "num strong" },
     ]) : null,
     puntBox,
+    rankedBy ? h("p", { class: "small muted" }, `When more players have a game than there are spots, the plan starts the higher ${rankedBy}.`) : null,
     l.watchers?.length ? h("p", { class: "small muted" }, "A player with a watcher shows in ",
       h("span", { class: "error" }, "red"), " where he stays if its condition doesn't happen, and in ",
       h("span", { class: "ok-text" }, "green"), " where it would put him (after the player it benches).") : null,
@@ -498,7 +534,7 @@ function leagueCard(l, redraw) {
         style: (p) => (p.punt_price < 0 ? "color: var(--error)" : "") }] : []),
       { key: "slot", label: "Now", render: (p) => (p.locked ? `${p.slot} 🔒` : p.slot) },
       { key: "planned", label: "Plan", cls: "strong", style: (p) => (!p.ghost && p.planned !== p.slot ? "background: var(--mine)" : ""),
-        render: (p) => (p.benchedIf ? h("span", {}, p.planned, h("span", { class: "cell-note" }, `BN if ${p.benchedIf}`)) : p.planned) },
+        title: "Pick a slot to keep him there on this day (📌); auto = the plan decides", render: planCell },
     ]), { cls: "plan-table", rowClass: (p) => (p.empty ? "plan-empty" : p.ghost ? "if-true" : `${ACTIVE_SLOTS.includes(p.planned) ? "plan-active" : ""}${p.watched ? " if-false" : ""}`), footer: l.players ? {
       name: "Team total",
       price: teamValue(l.players, "price"),

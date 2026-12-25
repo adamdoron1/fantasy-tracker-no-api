@@ -592,6 +592,9 @@ class Crawl:
             except ValueError as e:
                 self._lineup_result(job, "failed", f"nothing sent to Yahoo: {e}")
                 return
+            if not job.moves and job.watch.get("wait_if_active"):  # an "any open spot" pick: in for now, keeps watching
+                self._lineup_result(job, "no_spot", "nothing sent to Yahoo: he's in an active spot already")
+                return
             if not job.moves:
                 self._lineup_result(job, "changed", "the player was already in that slot")
                 return

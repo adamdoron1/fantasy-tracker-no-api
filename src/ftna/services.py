@@ -34,6 +34,7 @@ from ftna.tracker.rest_of_season_projector import (
     compute_player_data,
     compute_replacement_stats,
     project_rest_of_season,
+    punt_z_lookup,
 )
 from ftna.tracker.schedule_planner import (
     SLOT_ORDER,
@@ -786,7 +787,26 @@ def _current_totals(team_stats: pd.DataFrame, team_name: str) -> dict:
     return totals
 
 
-def _project(ld: LeagueData, team_rosters: dict[str, list[str]], weight: float | None = None) -> list:
+def _punt_z(punts: list[str], weight: float | None = None) -> dict[str, float]:
+    """The projection's z lookup for a team punting these categories (`punt_z_lookup`); cached like _player_data."""
+    if weight is not None and weight == stats_source.projection_weight():
+        weight = None
+    key = f"punt|{weight}|{','.join(sorted(punts))}"
+    if key not in _player_data_cache:
+        _player_data_cache[key] = punt_z_lookup(player_stats(weight), punts)
+    return _player_data_cache[key]
+
+
+def _team_punts(league_id: str) -> dict[str, list[str]]:
+    """{team name: punted pricing columns} for the teams whose punts are set (`set_punts`; [] = none)."""
+    data = _load_league(league_id) or {}
+    return {data["teams"][tid].get("name", tid): cats for tid, cats in set_punts(league_id, data).items() if cats}
+
+
+def _project(ld: LeagueData, team_rosters: dict[str, list[str]], weight: float | None = None,
+             punts: dict[str, list[str]] | None = None) -> list:
+    """Each team's rest of season. A team in punts ({team name: punted columns}) fills its games ranking its
+    players by z without those categories (`_punt_z`), the others by total z."""
     if ld.game_cap is None:
         raise ValueError("The league's max games played wasn't found on its settings page")
     z, stats, games, replacement = _player_data(ld.end_date, ld.league_info.get("num_teams") or 12, weight)
@@ -795,17 +815,19 @@ def _project(ld: LeagueData, team_rosters: dict[str, list[str]], weight: float |
         totals = _current_totals(ld.team_stats_df, team_name)
         if not totals:
             continue
+        team_z = _punt_z(punts[team_name], weight) if punts and punts.get(team_name) else z
         out.append(project_rest_of_season(
             team_name=team_name, roster=roster, current_totals=totals, game_cap=ld.game_cap,
-            z_lookup=z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
+            z_lookup=team_z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
         ))
     if not out:
         raise ValueError("None of the teams on the standings page match the rosters")
     return out
 
 
-def _standings_payload(projections: list) -> dict:
+def _standings_payload(projections: list, punts: dict[str, list[str]] | None = None) -> dict:
     return {
+        "punts": {t: [_CAT_LABEL[c] for c in cats] for t, cats in (punts or {}).items()},
         "standings": records(calculate_projected_standings(projections)),
         "team_details": {
             p.team_name: {
@@ -821,14 +843,16 @@ def _standings_payload(projections: list) -> dict:
 def projections(league_id: str, weight: float | None = None) -> dict:
     """Rest-of-season projections; weight overrides the saved projection weight."""
     ld = league_data(league_id)
-    return {**_standings_payload(_project(ld, ld.rosters, weight)), "my_team": ld.my_team_name}
+    punts = _team_punts(league_id)
+    return {**_standings_payload(_project(ld, ld.rosters, weight, punts), punts), "my_team": ld.my_team_name}
 
 
 def _before_after(ld: LeagueData, changed: dict[str, list[str]], base: dict[str, list[str]] | None = None,
                   weight: float | None = None) -> dict:
+    punts = _team_punts(ld.league_id)
     return {
-        "before": _standings_payload(_project(ld, base or ld.rosters, weight)),
-        "after": _standings_payload(_project(ld, changed, weight)),
+        "before": _standings_payload(_project(ld, base or ld.rosters, weight, punts), punts),
+        "after": _standings_payload(_project(ld, changed, weight, punts), punts),
         "my_team": ld.my_team_name,
     }
 
@@ -913,12 +937,15 @@ def trade_ideas(league_id: str, team: str | None, max_price_gap: float, max_play
     if team not in current:
         raise ValueError(f"{team} isn't on the standings page")
 
+    punts = _team_punts(league_id)
+    team_z = {t: _punt_z(punts[t], weight) if punts.get(t) else z for t in current}
+
     def project(t: str, roster: list[str]) -> dict[str, float]:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # players missing from the stats; the projection notes them
             return project_rest_of_season(
                 team_name=t, roster=roster, current_totals=current[t], game_cap=ld.game_cap,
-                z_lookup=z, stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
+                z_lookup=team_z[t], stats_lookup=stats, games_lookup=games, replacement_stats=replacement,
             ).projected_totals
 
     base = {t: project(t, team_rosters[t]) for t in current}
@@ -1517,7 +1544,7 @@ def cached_lineup_prices(nteams: int, punts: list[str], actual: bool = False) ->
     return _lineup_price_cache[key]
 
 
-RESERVE_Z = 100.0  # added to a roster-if-starting player's z so the planner gives him an active spot first
+RESERVE_Z = 1000.0  # added to a roster-if-starting player's value ($) so the planner gives him an active spot first
 
 
 def _ris_watchers(lg: dict, team_id: str, date: str, players: list[dict], reserved: dict[str, str],
@@ -1569,11 +1596,40 @@ def _plan_keeping_spots(players: list[dict], candidates: list[str], slot_counts:
     kept: list[str] = []
     for pid in candidates:
         trial_ids = {*kept, pid}
-        trial = balance.plan([{**p, "dnr": False, "z": p["z"] + RESERVE_Z} if p["player_id"] in trial_ids else p
+        trial = balance.plan([{**p, "dnr": False, "value": p.get("value", p["z"]) + RESERVE_Z} if p["player_id"] in trial_ids else p
                               for p in players], slot_counts, max_games)
         if all(trial["assign"][q] in balance.ACTIVE for q in starters) and trial["assign"][pid] in balance.ACTIVE:
             plan, kept = trial, [*kept, pid]
     return plan, kept
+
+
+def _any_spot_watchers(league_id: str, date: str, player_id: str | None = None) -> list[dict]:
+    """The day's "any open spot" picks (Set lineups' Plan column) still waiting to move their player in."""
+    return [w for w in watch.for_lineup(league_id, date) if w["trigger"] == watch.ALWAYS and w["state"] == "watching"
+            and player_id in (None, w["player_id"])]
+
+
+def set_lineup_override(league_id: str, date: str, player_id: str, slot: str | None) -> dict[str, str]:
+    """Set lineups' Plan column: a slot of my choosing for the day, "ANY" (into any spot that opens, by a watcher
+    without conditions that tries every few minutes until his game; its priority among the others on the tab),
+    or None (back to the plan). A pick replaces the player's earlier one."""
+    for w in _any_spot_watchers(league_id, date, player_id):
+        watch.remove(w["id"])
+    if slot != watch.ANY_SLOT:
+        return store.set_lineup_override(league_id, date, player_id, slot)
+    pins = store.set_lineup_override(league_id, date, player_id, None)
+    lg = store.load_league(league_id) or {}
+    team_id = lg.get("my_team_id")
+    read = crawl.day_reads.get((league_id, team_id, date))
+    p = next((x for x in (read or {}).get("form", {}).get("players", []) if x["player_id"] == player_id), None)
+    if p is None:
+        raise KeyError("Read the lineup from Yahoo first: he isn't in the lineup as last read")
+    watch.add({"league_id": league_id, "team_id": team_id, "date": date, "player_id": player_id,
+               "player_name": p["name"], "nba_team": p["nba_team"], "player_status": p.get("status", ""),
+               "slot": watch.ANY_SLOT, "bench_id": "", "bench_name": "", "bench_team": "", "bench_locked": False,
+               "trigger_name": p["name"], "trigger_team": p["nba_team"], "trigger": watch.ALWAYS, "every_min": 3},
+              place="last")
+    return pins
 
 
 def balance_plans(date: str | None) -> dict:
@@ -1596,6 +1652,7 @@ def balance_plans(date: str | None) -> dict:
     today = datetime.now(ET).date().isoformat()
     all_watchers = watch.watchers()
     saved_punts = store.load_punts()
+    overrides = store.load_lineup_overrides()
     def prices_for(nteams: int, punts: list[str]) -> dict[str, float]:
         try:
             return cached_lineup_prices(nteams, punts, actual=True)  # Set lineups shows Actual $
@@ -1624,15 +1681,31 @@ def balance_plans(date: str | None) -> dict:
         players = []
         ris = roster_if_starting.get(lg["league_id"], {})
         # Moved in (or being moved in) by a watcher today: planned like anyone else from then on.
+        # An "any open spot" pick only once it has: its runs while he's still on BN mostly find no spot.
         moved_in = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
-                    and w["slot"] != "BN" and w["state"] in ("triggered", "sending", "placed", "done")}
+                    and w["slot"] != "BN" and w["state"] in (("placed", "done") if w.get("trigger") == watch.ALWAYS
+                                                             else ("triggered", "sending", "placed", "done"))}
         # Benched by his "not starting" watcher: stays on BN for the day (no spot kept open for him).
         scratched = {w["player_id"] for w in all_watchers if w["league_id"] == lg["league_id"] and w["date"] == date
                      and w["slot"] == "BN" and w.get("auto") == "ris" and w["state"] == "done"}
         moved_in -= scratched
+        nteams = len(lg.get("teams", {})) or 12
+        punts = [c for c in saved_punts.get(lg["league_id"], []) if c in PUNTABLE]
+        price = prices_for(nteams, [])
+        punt_price = prices_for(nteams, punts) if punts else {}
+        # Who plays when slots run out: Punt $ under my punt, else Actual $ (as shown); no prices: total z.
+        ranking = punt_price if punts else price
+        value_unknown = min(ranking.values()) - 1 if ranking else 0.0
+        pins = overrides.get(lg["league_id"], {}).get(date, {})
         for p in read["form"]["players"]:
             nba = _YAHOO_TO_ESPN.get(p["nba_team"], p["nba_team"])
-            known = z.get(_normalize_name(names.to_stats_name(p["name"])))
+            key = _normalize_name(names.to_stats_name(p["name"]))
+            known = z.get(key)
+            pin = pins.get(p["player_id"])
+            if pin and (p["locked"] or (pin not in (p.get("options") or []) and pin != p["slot"])):
+                entry["warnings"].append(f"{p['name']}: can't keep him in {pin} by hand"
+                                         f" ({'his game has started' if p['locked'] else 'not a slot Yahoo offers him'})")
+                pin = None
             players.append({
                 **p,
                 "playing": bool(p["opponent"]) or nba in teams_playing,
@@ -1641,7 +1714,20 @@ def balance_plans(date: str | None) -> dict:
                 "has_stats": known is not None,
                 "dnr": p["player_id"] in do_not_roster.get(lg["league_id"], {}),
                 "ris": p["player_id"] in ris,
+                **({"value": ranking.get(key, value_unknown)} if ranking else {}),
+                "pin": pin,
             })
+        # More pins in a slot than it has room for (after the locked and IL players in it): the extra ones are dropped.
+        room = {s: n - sum(1 for p in players if p["slot"] == s and (p["locked"] or s in balance.INACTIVE and p["pin"] in (None, s)))
+                for s, n in slot_counts.items() if s != "BN"}
+        for p in players:
+            if not p["pin"] or p["pin"] == "BN" or (p["pin"] in balance.INACTIVE and p["slot"] == p["pin"]):
+                continue  # the bench holds anyone; an IL player kept in his IL spot is counted already
+            if room.get(p["pin"], 0) <= 0:
+                entry["warnings"].append(f"{p['name']}: no room left in {p['pin']} for him; planned instead")
+                p["pin"] = None
+            else:
+                room[p["pin"]] -= 1
         if date >= today:  # first, so the plan below already holds a spot for today's permanent watchers
             entry["warnings"] += watch.sync_permanent(lg["league_id"], team_id, date, players)
         day_watchers = watch.watchers()
@@ -1661,7 +1747,7 @@ def balance_plans(date: str | None) -> dict:
         # priority, each waiting player with a game gets an active spot kept empty if one is left over, so his
         # watcher can move him in without benching anyone. One without a game stays on BN, as do-not-roster.
         waiting = {p["player_id"] for p in players if (p["ris"] and p["player_id"] not in moved_in or p["player_id"] in held
-                                                      or p["player_id"] in moved_out) and not p["locked"]}
+                                                      or p["player_id"] in moved_out) and not p["locked"] and not p["pin"]}
         by_id = {p["player_id"]: p for p in players}
         candidates = sorted((p["player_id"] for p in players if p["player_id"] in waiting and p["playing"]
                              and p["player_id"] not in scratched and (p["ris"] or p["player_id"] in held_open)),
@@ -1673,11 +1759,14 @@ def balance_plans(date: str | None) -> dict:
             entry["warnings"].append(f"Couldn't plan: {e}")
             continue
         reserved = {}
+        any_spot = {w["player_id"] for w in _any_spot_watchers(lg["league_id"], date)}
         for pid in kept:
+            if pid in any_spot:  # an "any open spot" pick with a spot left over just takes it (his watcher then waits)
+                continue
             reserved[pid] = result_plan["assign"][pid]
             result_plan["assign"][pid] = "BN"
         for pid in candidates:
-            if pid not in reserved:
+            if pid not in reserved and pid not in any_spot:  # an "any open spot" pick waits for a spot to free up anyway
                 entry["warnings"].append(f"{by_id[pid]['name']}: no spot kept open for him (the players without a watcher "
                                          "fill the lineup); his watcher still puts him in if a spot opens, or benches a "
                                          "lower-priority watcher's player")
@@ -1687,11 +1776,8 @@ def balance_plans(date: str | None) -> dict:
         entry["benched"] = result_plan["benched"]
         entry["idle_active"] = result_plan["idle_active"]
         entry["do_not_roster"] = do_not_roster.get(lg["league_id"], {})
-        nteams = len(lg.get("teams", {})) or 12
-        punts = [c for c in saved_punts.get(lg["league_id"], []) if c in PUNTABLE]
         entry["punts"] = punts
-        price = prices_for(nteams, [])
-        punt_price = prices_for(nteams, punts) if punts else {}
+        entry["ranked_by"] = ("punt" if punts else "actual") if ranking else "z"
         if date >= today:
             # Bench him if his verified lineup doesn't have him: every roster-if-starting player with a game
             # today, also one already moved in (a late scratch).
@@ -1724,7 +1810,7 @@ def balance_plans(date: str | None) -> dict:
             key = _normalize_name(names.to_stats_name(p["name"]))
             entry["players"].append(
                 {k: p[k] for k in ("player_id", "name", "slot", "opponent", "playing", "out", "locked", "status", "dnr", "ris",
-                                   "nba_team")}
+                                   "nba_team", "pin")}
                 | {"options": p.get("options") or [], "z": round(p["z"] / len(Z_CATS), 2) if p["has_stats"] else None, "planned": result_plan["assign"][p["player_id"]],
                    "price": price.get(key), "punt_price": punt_price.get(key) if punts else None,
                    "ease": lineup_ease.get(p["player_id"]), "tipoff": tipoff.get(p["nba_team"]) if p["playing"] else None})

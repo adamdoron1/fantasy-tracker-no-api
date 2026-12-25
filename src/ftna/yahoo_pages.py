@@ -430,10 +430,11 @@ _FINAL_RE = re.compile(r"[WLT],\s*\d+-\d+")  # a finished game's score on a team
 
 def parse_team_day(html: str) -> dict:
     """A team page's daily stats (team?date=...; live while games are on):
-    {"players": [{"name", "player_id", "slot", "line", "final", "blank", "status"}], "totals": line or None}, where a
+    {"players": [{"name", "player_id", "slot", "nba_team", "line", "final", "blank", "status"}], "totals": line or None}, where a
     line is {key: int for DAY_LINE} and "totals" is Yahoo's "Starting Lineup Totals" row (active spots only).
     final: his game shows a final score ("L, 104-105 @ MIN"); blank: his MIN cell is "-" (no line at all, unlike
-    "0"); status: Yahoo's mark ("O", "GTD", ...). Raises ValueError if the page has no MIN column."""
+    "0"); status: Yahoo's mark ("O", "GTD", ...); nba_team: Yahoo's abbreviation ("MIN - SF"), "" if not found.
+    Raises ValueError if the page has no MIN column."""
     header, rows = _daily_rows(html)
     pos, minutes = header.index("Pos"), header.index("MIN")
     players, totals = [], None
@@ -446,8 +447,9 @@ def parse_team_day(html: str) -> dict:
             continue  # an empty spot
         game = tr.find(class_="ysf-game-status")
         mark = tr.find(class_="ysf-player-status") or tr.find(class_="F-injury")
+        team = _TEAM_POS_RE.search(" ".join(cells))
         players.append({"name": _text(link), "player_id": _PLAYER_LINK_RE.search(link["href"])[1],
-                        "slot": cells[pos], "line": _day_line(header, cells),
+                        "slot": cells[pos], "nba_team": team[1] if team else "", "line": _day_line(header, cells),
                         "final": bool(game and _FINAL_RE.match(_text(game))),
                         "blank": cells[minutes] in ("-", ""), "status": _text(mark) if mark else ""})
     return {"players": players, "totals": totals}

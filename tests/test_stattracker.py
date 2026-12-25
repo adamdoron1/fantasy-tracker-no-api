@@ -609,3 +609,33 @@ def test_the_cup_final_day_itself_counts_nothing(league, clock, monkeypatch):
     out = st.tables(LEAGUE)
     assert "NBA Cup Championship" in out["note"]
     assert {r["team_id"]: r["today"]["GP"] for r in out["teams"]}["1"] == 0
+
+
+def test_without_a_log_today_or_a_start_yesterday_the_chain_goes_back_a_day(league, clock):
+    # Christmas: nothing read on the day before (no games then) and today's early tip-off passed before any log was.
+    # Yesterday had a log; the day before it a saved start: yesterday's start is worked out first, then today's.
+    before = "2026-11-23"
+    for tid, g in LOG_GP.items():
+        st._remember("starts", LEAGUE, before, tid, {**dict.fromkeys(st.COUNTS, 0), "GP": g - 2})
+        st._remember("logs", LEAGUE, PREV, tid, {**dict.fromkeys(st.COUNTS, 0), "GP": g, "PTS": 1000})
+    save_last_night()  # nobody played yesterday
+    clock["started"] = True
+    assert sorted({day for day, _ in st._lines_wanted(LEAGUE)}) == [before]  # the night before yesterday's log
+    assert "yesterday's start couldn't be worked out either" in st.tables(LEAGUE)["error"]
+    for tid in "123":
+        st.page(f"{LEAGUE}-y{before}_{tid}", 200, night_page(2))
+    rows = {r["team_id"]: r for r in st.tables(LEAGUE)["teams"]}
+    assert rows["1"]["source"] == "chain" and rows["1"]["start"]["GP"] == 100 and rows["1"]["start"]["PTS"] == 1000
+    assert st._load(LEAGUE)["starts"][PREV]["1"]["source"] == "log"
+
+
+def test_a_game_on_counts_as_the_share_of_it_played():
+    event = lambda state, period=1, clock=720.0: {"status": {"type": {"state": state}, "period": period, "clock": clock}}  # noqa: E731
+    assert st._game_share(event("pre")) == 0
+    assert st._game_share(event("in", 1, 0)) == 0.25  # 12 of 48 minutes
+    assert st._game_share(event("in", 3, 360)) == 0.625
+    assert st._game_share(event("in", 5, 200)) == 1  # overtime: a full game already
+    assert st._game_share(event("post", 4, 0)) == 1
+    # Over on Yahoo's page = 1; a team ESPN doesn't list = 1; ESPN down = whole games.
+    assert st._live_gp([["GSW", False], ["LAL", True], ["BOS", False]], {"GSW": 0.25, "LAL": 0.9}) == 2.25
+    assert st._live_gp([["GSW", False]], None) == 1

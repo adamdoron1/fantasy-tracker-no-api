@@ -5,6 +5,7 @@ do_not_roster.json         per league, players the lineup planner always benches
 roster_if_starting.json    per league, players the planner benches unless verified starting (an auto watcher moves them in)
 punts.json                 per league, the categories my team punts (Set lineups punt price)
 team_punts.json            per league, the categories other teams punt, as set on the Trade page
+lineup_overrides.json      per league and day, slots picked by hand on Set lineups (the plan keeps them)
 lineups/<league_id>_<team_id>/<date>.json   a team's lineup on a past day
 standings_history/<league_id>.json  a roto league's standings, one snapshot per day (or rebuilt from
                            Yahoo's standings chart: "backfill": true)
@@ -217,3 +218,31 @@ def set_team_punts(league_id: str, team_id: str, categories: list[str] | None) -
         del punts[league_id]
     _write_json(TEAM_PUNTS_PATH, punts)
     return categories
+
+
+LINEUP_OVERRIDES_PATH = DATA_DIR / "lineup_overrides.json"
+
+
+def load_lineup_overrides() -> dict[str, dict[str, dict[str, str]]]:
+    """{league_id: {date: {player_id: slot}}}: slots picked by hand on Set lineups, for that day only."""
+    if not LINEUP_OVERRIDES_PATH.exists():
+        return {}
+    return json.loads(LINEUP_OVERRIDES_PATH.read_text(encoding="utf-8"))
+
+
+def set_lineup_override(league_id: str, date: str, player_id: str, slot: str | None) -> dict[str, str]:
+    """Pin a player to a slot for the day (None = back to the plan); returns the day's pins. Past days are dropped."""
+    today = datetime.now(_ET).date().isoformat()
+    data = {lg: kept for lg, days in load_lineup_overrides().items()
+            if (kept := {d: pins for d, pins in days.items() if d >= today})}
+    day = data.setdefault(league_id, {}).setdefault(date, {})
+    if slot:
+        day[player_id] = slot
+    else:
+        day.pop(player_id, None)
+    if not day:
+        del data[league_id][date]
+    if not data[league_id]:
+        del data[league_id]
+    _write_json(LINEUP_OVERRIDES_PATH, data)
+    return day

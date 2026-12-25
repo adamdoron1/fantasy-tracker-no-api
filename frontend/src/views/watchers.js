@@ -21,7 +21,8 @@ const ARCHIVE_H = 24;
 // A watcher's conditions: its own trigger fields, then "also" (each joined by "and" / "or").
 const conditionsOf = (w) => [w, ...(w.also || [])];
 let infoId = null; // the watcher whose ⓘ is open, kept across the 15 s redraws
-const whenText = (c) => `${c.trigger_name} (${c.trigger_team || "?"}) ${WHEN[c.trigger] || c.trigger}`;
+const whenText = (c) => (c.trigger === "always" ? "a spot is open (Set lineups' \"any open spot\")"
+  : `${c.trigger_name} (${c.trigger_team || "?"}) ${WHEN[c.trigger] || c.trigger}`);
 
 const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 

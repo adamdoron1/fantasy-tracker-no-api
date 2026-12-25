@@ -64,6 +64,17 @@ extension (the Yahoo API is closed). See README.md for the flow.
   from the Trade page's "Each team's punts" (`data/team_punts.json`, `store.set_team_punts`, `POST /api/league/{id}/team-punts
   {team_id, categories}`: None = rules, [] = punts nothing). They also give Standings' Punt $ column and the team breakdown's Punt $.
 - Set lineups shows each player's Actual $ (`lineup_prices(actual=True)`; Standings' Roster $ still uses Blend $) next to z (extended on the same line below the top 120, so it goes negative), and a punt price for the categories ticked per league (`data/punts.json`, `services.lineup_prices`).
+  The plan ranks who plays when slots run out by that Punt $ (no punt: Actual $; no prices: total z) via `value` in
+  `balance.plan` (`RESERVE_Z` is in dollars too). The Plan column is a slot picker: a pick is kept for that day only
+  (`data/lineup_overrides.json`, `store.set_lineup_override`, `POST /api/league/{id}/lineup-override {date, player_id, slot}`;
+  `pin` in `balance.plan`: placed and fixed like a locked player, everyone else planned around him; not a slot Yahoo offers,
+  locked, or no room left = dropped with a warning). Its "any open spot" choice (`services.set_lineup_override` with "ANY")
+  adds a watcher with trigger `always` (`watch.ALWAYS`: its only condition, slot ANY, nothing downloaded; holds at every
+  check, so every 3 min it tries `place_player`, `no_spot` = back to watching, until his game; finding him active already,
+  `wait_if_active` makes that a `no_spot` too). The plan holds such a player on BN like other watcher players; a spot left
+  over (`_plan_keeping_spots`) he simply takes; only `placed`/`done` count as moved in. Several of them follow the green
+  rows' watcher priority (↑↓).
+  Any new pick removes the player's earlier one.
 - Set lineups "Roster if starting" (`data/roster_if_starting.json`, per league, kept every day): with a game, he's
   given an active spot he's eligible for if one is left over (see below), which is then left empty while he waits on BN;
   each plan (`/api/balance`, today or later) keeps auto watchers (`auto: "ris"`, `watch.sync_auto`, built by
@@ -140,6 +151,9 @@ extension (the Yahoo API is closed). See README.md for the flow.
   `watch._il_players` (latest lineup read, else the league's roster). The old all-leagues `il_swap` switch is migrated on load.
   Checks never end a league's day early (a lineup set later can put a player with a game in): they run from
   `AB_HOURS_BEFORE` before the first game until the day's last game starts (`_ab_window`).
+- Rest-of-season projections (Projections tab, trade / pickup before-after, trade ideas: `services._project`): each team
+  fills its games best player first by total z; a team with punts set (`set_punts`: mine from Set lineups, others from the
+  Trade page) ranks by z without the punted categories (`rest_of_season_projector.punt_z_lookup`, cached as `_punt_z`).
 - Desired games (`services.games_pace`, roto only): game cap (Max Games Played x active spots: 820, FYT Keepers 750) x the
   share of the NBA's team-games (`nba_schedule`) from the league's "Start Scoring on" to "End Scoring on" (settings, no year:
   `_scoring_day`) played before the current NBA day (turns 3am ET). Standings: GP shows (+/- vs desired) green/red, as of the
@@ -189,14 +203,17 @@ extension (the Yahoo API is closed). See README.md for the flow.
   Yahoo counts a night's games only ~4:30am ET, so each log is checked (`_starts`) against last night's line (its team
   page `team?date=<yesterday>`, read the next day) and yesterday's start (the tracker's own, else yesterday's standings
   snapshot GP): GP = start + last night → the log is the start; GP = start → log + last night's line (log re-read every
-  `LOG_RETRY_S` until Yahoo catches up); no log today → yesterday's start + last night; anything else → an error
+  `LOG_RETRY_S` until Yahoo catches up); no log today → yesterday's start + last night (no start saved for yesterday, e.g. the tab
+  unused on a day without games before Christmas' noon tip-off: `_starts` works yesterday's out first, up to `CHAIN_DAYS` back,
+  and `_lines_wanted` asks for the older nights' team pages that needs); anything else → an error
   + a past day's team page whose active players have a final score but no line ("-") without an Out mark isn't
   filled in yet (`stattracker._not_filled_in`; Yahoo sent one hours after the games): not saved, asked for again
   + the NBA Cup Championship (ESPN type "CC", alone on its day: `stattracker._uncounted`) isn't in Yahoo's season stats though its
   team pages show it: that night adds nothing to the next start, and on its day the tab adds nothing (a note says why)
   + each team's line today from its team
   page (`team?date=<day>`, `yp.parse_team_day`: Yahoo's "Starting Lineup Totals" row; GP = active-spot players whose line
-  isn't all zeros). No estimates: without every team's pre-game log the tab shows an error, no table. Pages go through the extension (app page port `fetch`, 3 at a time with
+  isn't all zeros, today each as the share of his game played (`game_shares`: ESPN's clock a minute old at most, minutes gone / 48,
+  OT or over = 1; `_live_gp` at each `tables` call; past days' lines stay whole games)). No estimates: without every team's pre-game log the tab shows an error, no table. Pages go through the extension (app page port `fetch`, 3 at a time with
   the crawl's pauses, or the 30 s poll; Yahoo sometimes cuts a page off with HTTP 200: no `</html>` = retried once, then
   reported; ids `st-<league>-<team|log<team>|y<day>_<team>>` via `/api/watch/page`). The day turns at 3am ET. Tables: totals, per
   game, and per-game roto points gained/lost per category since the start of the day. Auto update every minute.

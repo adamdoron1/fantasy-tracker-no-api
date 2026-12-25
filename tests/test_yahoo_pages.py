@@ -251,7 +251,7 @@ def test_parse_team_day_on_my_team_page() -> None:
     players = {p["name"]: p for p in day["players"]}
     assert list(players) == ["Jamal Murray", "Desmond Bane", "Jalen Duren", "Austin Reaves", "Stephon Castle"]
     assert players["Jamal Murray"] == {
-        "name": "Jamal Murray", "player_id": "5638", "slot": "PG",
+        "name": "Jamal Murray", "player_id": "5638", "slot": "PG", "nba_team": "DEN",
         "line": {"MIN": 27, "FGM": 8, "FGA": 15, "FTM": 4, "FTA": 4, "3PTM": 3, "PTS": 23, "REB": 4, "AST": 7,
                  "ST": 1, "BLK": 0, "TO": 2},  # MIN "27:30" counts 27
         "final": False, "blank": False, "status": "",  # the fixture has no game scores

@@ -108,7 +108,7 @@ class WatcherBody(BaseModel):
     place: str | None = None  # among clashing watchers: "first" (this one wins) or "last"
     trigger_name: str  # the player whose status is watched (any NBA player)
     trigger_team: str  # his NBA team (Yahoo's abbreviation): the watcher reads that team's Players page
-    trigger: str = "out"  # out | out_or_gtd | not_out (Yahoo status) | starts | not_starting (verified lineup)
+    trigger: str = "out"  # out | out_or_gtd | not_out (Yahoo status) | starts | not_starting (verified lineup) | always
     also: list[WatchCondition] = []  # more conditions, each joined to the one before by "and" / "or"
     every_min: float = 2
     permanent: str = ""  # made from a permanent watcher (Set lineups): its id; "new" = one being set up (for the ⓘ)
@@ -498,6 +498,18 @@ def post_roster_if_starting(league_id: str, body: DoNotRosterBody):
     if body.on:
         store.set_do_not_roster(league_id, body.player_id, body.name, False)
     return store.set_roster_if_starting(league_id, body.player_id, body.name, body.on)
+
+
+class LineupOverrideBody(BaseModel):
+    date: str
+    player_id: str
+    slot: str | None = None  # None = back to the plan; "ANY" = into any spot that opens (a watcher)
+
+
+@app.post("/api/league/{league_id}/lineup-override")
+def post_lineup_override(league_id: str, body: LineupOverrideBody):
+    """Put a player in a slot of my choosing for that day (Set lineups' plan keeps him there), or into any open spot."""
+    return services.set_lineup_override(league_id, body.date, body.player_id, body.slot)
 
 
 class PuntBody(BaseModel):

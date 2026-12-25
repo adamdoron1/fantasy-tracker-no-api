@@ -7,6 +7,9 @@ import { fetchNow, onExtensionMessage } from "../extension.js";
 import { table } from "../table.js";
 import { zStyle } from "./shared.js";
 
+// Games played: whole, or to two decimals while today's games are on (a game counts as the share of it played).
+const gpText = (g) => (Number.isInteger(g) ? String(g) : g.toFixed(2));
+
 const AUTO_MS = 60000;
 const PCT = new Set(["FG%", "FT%"]);
 
@@ -117,9 +120,10 @@ export async function render(el, ctx) {
       { key: "Team" },
       { key: "Total", label: "Points", cls: "num strong", fmt: "dec1",
         title: "Roto points: n for the best team in a category, 1 for the worst" },
-      { key: "GP", cls: "num", title: "Games played; in brackets, today's (players in an active spot whose line isn't all zeros)",
-        render: (r) => h("span", { class: "nowrap", title: r.played.join(", ") }, String(r.GP),
-          r.today.GP ? h("span", { class: "muted small" }, ` (+${r.today.GP})`) : "") },
+      { key: "GP", cls: "num", title: "Games played; in brackets, today's: each player in an active spot whose line isn't all zeros "
+          + "counts as the share of his game played so far (12 of 48 minutes = 0.25; a full game at 48 minutes or once it's over)",
+        render: (r) => h("span", { class: "nowrap", title: r.played.join(", ") }, gpText(r.GP),
+          r.today.GP ? h("span", { class: "muted small" }, ` (+${gpText(r.today.GP)})`) : "") },
       ...data.categories.map((c) => ({ key: c, cls: "num", style: (r) => shade(r[`pts_${c}`], n),
         render: (r) => h("span", { class: "nowrap" }, value(c, r[c], perGame),
           r[`pts_${c}`] != null ? h("span", { class: "muted small" }, ` ${+r[`pts_${c}`].toFixed(1)}`) : "") })),

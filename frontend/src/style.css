@@ -131,6 +131,7 @@ main.wide { max-width: none; }
 .plan-table th, .plan-table tfoot td, .plan-table td:has(> span > label) { white-space: normal; }
 .plan-table th { min-width: 40px; }
 .plan-table .ease-line { display: block; }
+.plan-table .pin-select { padding: 1px 2px; font: inherit; font-weight: 600; max-width: 9em; }
 /* A note under a cell's main text (Set lineups' watcher conditions): wraps instead of widening the column */
 .cell-note { display: block; white-space: normal; min-width: 180px; max-width: 320px; font-size: 12px; font-weight: normal; }
 

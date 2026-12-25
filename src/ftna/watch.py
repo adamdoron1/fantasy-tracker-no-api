@@ -57,6 +57,10 @@ def status_met(trigger: str, status: str) -> bool:
 # the team's lineup there is verified (confirmed by the team, ~30 min before tip-off).
 LINEUP_TRIGGERS = {"starts": "is in the verified starting lineup", "not_starting": "isn't in the verified starting lineup"}
 BBM_URL = "https://basketballmonster.com/nbalineups.aspx"
+# No condition (Set lineups' "any open spot" pick): holds at every check, so the watcher tries to fit its player in
+# every every_min minutes (crawl.place_player; no spot = back to watching) until his game starts. Nothing is downloaded.
+ALWAYS = "always"
+ALWAYS_TEXT = "a spot is open"
 _BBM_TO_YAHOO = {"NOR": "NOP", "PHO": "PHX"}
 _SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
 FETCH_RETRY_S = 90  # ask the extension again if a page it was given hasn't come back by then
@@ -229,6 +233,8 @@ def _fetch_id(w: dict, i: int) -> str:
 
 
 def _describe_one(c: dict) -> str:
+    if c["trigger"] == ALWAYS:
+        return ALWAYS_TEXT
     return f"{c['trigger_name']} {LINEUP_TRIGGERS.get(c['trigger']) or STATUS_TEXT.get(c['trigger'], 'is ruled out')}"
 
 
@@ -398,7 +404,9 @@ def check(w: dict) -> dict:
         if not c.get("trigger_name", "").strip():
             errors.append("Name the player of every condition")
             continue
-        if c["trigger"] not in TRIGGERS and c["trigger"] not in LINEUP_TRIGGERS:
+        if c["trigger"] == ALWAYS and (len(conds) > 1 or w["slot"] != ANY_SLOT):
+            errors.append("\"Whenever a spot is open\" is a watcher's only condition, into any open spot")
+        elif c["trigger"] not in TRIGGERS and c["trigger"] not in LINEUP_TRIGGERS and c["trigger"] != ALWAYS:
             errors.append(f"Unknown condition {c['trigger']!r}")
         if c.get("trigger_team") not in yp.NBA_TEAM_IDS:
             errors.append(f"Pick {c['trigger_name']}'s NBA team")
@@ -484,6 +492,8 @@ def _scenarios(w: dict, start: datetime | None, deadline: datetime | None, clash
     yahoo = [c for c in conditions(w) if c["trigger"] in TRIGGERS]
     bbm = [c for c in conditions(w) if c["trigger"] in LINEUP_TRIGGERS]
     how = []
+    if any(c["trigger"] == ALWAYS for c in conditions(w)):
+        how.append(f"reads your lineup on Yahoo every {w.get('every_min') or 2:g} minutes, looking for an open spot")
     if yahoo:
         how.append(f"looks up {', '.join(c['trigger_name'] for c in yahoo)} on Yahoo every {w.get('every_min') or 2:g} minutes "
                    "(an injury status set by Yahoo)")
@@ -517,7 +527,8 @@ def _scenarios(w: dict, start: datetime | None, deadline: datetime | None, clash
                    "watcher put in, when nothing else fits. Fewest changes win.")
         out.append(f"If there's no such spot, nothing is sent: it keeps watching and tries again when its conditions hold "
                    f"at a later check, until {until}.")
-        out.append(f"If {me} is already in an active spot by then, nothing is sent.")
+        out.append(f"If {me} is already in an active spot by then, nothing is sent"
+                   + (" and it keeps watching, in case he's benched later." if w["trigger"] == ALWAYS else "."))
         if _keeps_checking(w):
             out.append(f"Once he's in, it keeps checking until {until}: if none of the above holds any more (e.g. the "
                        "player ruled out is upgraded), it benches him again"
@@ -1228,7 +1239,11 @@ def _tick() -> None:
                 elif due(w):
                     w["next_check"] = time.time() + 60 * float(w.get("every_min") or 2)
                     for c in conditions(w):
-                        if c["trigger"] not in LINEUP_TRIGGERS:
+                        if c["trigger"] == ALWAYS:
+                            was, c["met"] = c.get("met"), True
+                            c["last_status"] = "looking for an open spot"
+                            _react(w, was, True, "looking for an open spot")
+                        elif c["trigger"] not in LINEUP_TRIGGERS:
                             c["fetch_due"] = True  # the extension downloads it at its next poll
                     if reads_bbm(w):
                         _check_lineup(w, lineups)
@@ -1323,6 +1338,8 @@ def poll() -> dict:
                 # any player a lower-priority watcher put in: benched only if this one's player fits no other way
                 "bumpable": [o["player_id"] for o in sorted(done, key=_priority) if _priority(o) > _priority(w)],
                 "reserve": list(dict.fromkeys(waiting)),
+                # an "any open spot" pick finding him active already (the plan wasn't applied yet): keeps watching
+                **({"wait_if_active": True} if w["trigger"] == ALWAYS else {}),
             }})
         ab_fetches, ab_lineups = _ab_poll(seen, may_send)
         _save()

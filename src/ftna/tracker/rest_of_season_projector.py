@@ -59,6 +59,33 @@ def extract_league_game_cap(league: Any) -> int:
     return total_game_cap
 
 
+def _du_frame(stats_df: pd.DataFrame) -> pd.DataFrame:
+    """The per-game stats in DraftUtils' column names, for calculate_z_scores."""
+    return pd.DataFrame({
+        'Name': stats_df['player_name'],
+        'g': stats_df['games_played'],
+        'p/g': stats_df['points'],
+        '3/g': stats_df['three_ptm'],
+        'r/g': stats_df['rebounds'],
+        'a/g': stats_df['assists'],
+        's/g': stats_df['steals'],
+        'b/g': stats_df['blocks'],
+        'to/g': stats_df['turnovers'],
+        'fga/g': stats_df['fga'],
+        'fta/g': stats_df['fta'],
+        'fg%': stats_df['fg_pct'],
+        'ft%': stats_df['ft_pct'],
+    })
+
+
+def punt_z_lookup(stats_df: pd.DataFrame, punts: List[str]) -> Dict[str, float]:
+    """normalized_name -> the sum of his z-scores (the same as compute_player_data's) over the categories not
+    punted (DraftUtils columns, e.g. 'p/g'): the order a team punting them fills its games in."""
+    z_df = calculate_z_scores(_du_frame(stats_df))
+    kept = [c for c in z_df.columns if c != 'Name' and c not in punts]
+    return {_normalize_name(n): float(v) for n, v in zip(z_df['Name'].values, z_df[kept].sum(axis=1))}
+
+
 def compute_player_data(
     stats_df: pd.DataFrame,
     games_remaining_df: pd.DataFrame,
@@ -81,22 +108,7 @@ def compute_player_data(
           games_lookup: normalized_name -> games_available (int)
     """
     # Compute Z-scores once for all players
-    du_df = pd.DataFrame({
-        'Name': stats_df['player_name'],
-        'g': stats_df['games_played'],
-        'p/g': stats_df['points'],
-        '3/g': stats_df['three_ptm'],
-        'r/g': stats_df['rebounds'],
-        'a/g': stats_df['assists'],
-        's/g': stats_df['steals'],
-        'b/g': stats_df['blocks'],
-        'to/g': stats_df['turnovers'],
-        'fga/g': stats_df['fga'],
-        'fta/g': stats_df['fta'],
-        'fg%': stats_df['fg_pct'],
-        'ft%': stats_df['ft_pct'],
-    })
-    z_df = calculate_z_scores(du_df)
+    z_df = calculate_z_scores(_du_frame(stats_df))
     total_z_arr = calculate_total_z(z_df)
     z_lookup = {}
     for orig_name, z_val in zip(z_df['Name'].values, total_z_arr):

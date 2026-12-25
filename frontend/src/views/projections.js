@@ -18,6 +18,9 @@ export async function render(el, ctx) {
         (perGame ? "Projected final totals divided by projected games; FG% and FT% unchanged."
           : "Projected final totals.")
         + " Roto points in brackets. Click a team to see who fills its remaining games."),
+      Object.keys(data.punts || {}).length ? h("p", { class: "muted small" },
+        "Teams with punts set (yours on Set lineups, others on the Trade page) fill their games by z without the punted categories: "
+        + Object.entries(data.punts).map(([t, c]) => `${t} (${c.join(", ")})`).join(" · ") + ".") : null,
       projectedTable(data, data.my_team, showTeam, { perGame }),
       h("h3", {}, "By category"),
       h("p", { class: "muted small" }, "Each column runs from the lowest team (bottom) to the highest (top). Hover a team to pick it out."),
